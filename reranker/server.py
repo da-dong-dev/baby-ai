@@ -96,12 +96,14 @@ logger = logging.getLogger("reranker")
 # The model is ~568M parameters; with FP16 it needs roughly 2.2 GB GPU VRAM.
 MODEL_NAME = "BAAI/bge-reranker-v2-m3"
 
-# 文档截断：0 = 不截断（推荐）。
+# 文档截断：0 = 不截断。
 #
-# 实测（4 线程 CPU）：10 篇文档在 800/500/400 字下耗时都在 13~14s，
-# 说明 Cross-Encoder 内部会 padding/截断到固定 512 token ——
-# 外层再截断只丢信息，不省时间。保留原文让排序更准。
-# 如果以后换成不 padding 的推理后端，再按需打开（例如设为 300）。
+# 2026-11-29 复测（4 核 CPU，真实候选 240~385 字，10 篇）：
+#   不截断 38.9s / 300 字 31.2s / 250 字 24.6s / 200 字 18.5s / 150 字 14.8s
+# 200 字时 top3 与全量一致，150 字开始改变排序。
+# 之前“400/500/800 字耗时相同”的结论只适用于旧依赖组合，当前不成立：
+# 同一批会 padding 到最长文档，attention 随 token 数平方增长。
+# 线上配置见 docker-compose.server.yml：RERANK_MAX_CHARS=200。
 MAX_DOC_CHARS = int(os.getenv("RERANK_MAX_CHARS", "0"))
 
 # --------------- Global model handle ---------------

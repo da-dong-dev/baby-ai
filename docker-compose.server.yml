@@ -106,9 +106,9 @@ services:
       # 服务器 4 核；从 2 提到 4，CPU 推理约快 1.5～2 倍
       - OMP_NUM_THREADS=4
       - MKL_NUM_THREADS=4
-      # 不截断：实测 400/500/800 字耗时相同（模型内部固定 512 token），
-      # 外层截断只丢信息、不省时间
-      - RERANK_MAX_CHARS=0
+      # 200 字：实测真实候选（240~385 字）不截断 38.9s，
+      # 截断 200 字 18.5s（-52%），top3 排序与全量一致；截到 150 开始伤排序
+      - RERANK_MAX_CHARS=200
     restart: unless-stopped
     mem_limit: 4g
     healthcheck:
