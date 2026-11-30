@@ -11,7 +11,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-from app.core.auth import API_KEYS, get_current_user_id
+from app.core.auth import API_KEYS, visitor_user_id, get_current_user_id
 from app.core.config import CHAT_RATE_LIMIT, DAILY_COST_LIMIT_YUAN
 from app.models.chat import ChatRequest, ChatResponse
 from app.services.chat_service import execute_rag_pipeline, execute_rag_stream
@@ -101,10 +101,19 @@ def _rate_limit_key(request: Request) -> str:
         if scheme.lower() == "bearer":
             token = bearer.strip()
 
+    visitor = visitor_user_id(request.headers.get("x-visitor-id"))
+
     if token:
         uid = API_KEYS.get(token)
         if uid:
+            # dev-key-alice 是公网 demo 的默认身份，按浏览器访客再分桶；
+            # Bob 保留为共享演示账号。
+            if uid == "user_alice" and visitor:
+                return visitor
             return uid
+
+    if visitor:
+        return visitor
 
     return f"ip:{_client_ip(request)}"
 

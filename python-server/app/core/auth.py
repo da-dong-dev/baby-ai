@@ -27,6 +27,9 @@ Redis / 数据库 / JWT。
 放 `Authorization: Bearer <key>` 是约定俗成的安全位置，走 HTTPS 不落日志。
 """
 
+import hashlib
+import re
+
 from fastapi import Header, HTTPException
 
 # key → user_id 映射（进程内，demo 规模；生产应放环境变量 / Redis / DB）
@@ -40,10 +43,25 @@ API_KEYS: dict[str, str] = {
 # 生产应开严格模式：所有受保护接口一律 401，拒绝匿名访问。
 ANONYMOUS_USER = "user_anonymous"
 
+# 访客 ID：前端首次访问时生成并存在 localStorage，用于把公网 demo 的会话
+# 按浏览器隔离。没有它时，所有访客会共用一个演示账号的历史记录。
+_VISITOR_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+def visitor_user_id(raw: str | None) -> str | None:
+    """把前端访客 ID 映射成稳定的 user_id；不合法返回 None。"""
+    # 直接调用 dependency（测试）时默认值是 Header 对象，统一兜底。
+    value = raw.strip() if isinstance(raw, str) else ""
+    if not value or _VISITOR_RE.match(value) is None:
+        return None
+    digest = hashlib.sha1(value.encode("utf-8")).hexdigest()[:12]
+    return f"visitor_{digest}"
+
 
 def get_current_user_id(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     authorization: str | None = Header(default=None),
+    x_visitor_id: str | None = Header(default=None, alias="X-Visitor-Id"),
 ) -> str:
     """
     FastAPI dependency：解析 user_id。
@@ -62,11 +80,19 @@ def get_current_user_id(
         user_id = API_KEYS.get(token)
         if user_id is None:
             raise HTTPException(status_code=401, detail="无效的 API Key")
+        # 公网 demo：前端默认带 dev-key-alice。为了不让所有访客共用一份历史，
+        # Alice 这个"默认身份"按浏览器访客 ID 再分桶；Bob 保留为共享演示账号，
+        # 用于演示跨用户隔离。
+        if user_id == "user_alice":
+            visitor = visitor_user_id(x_visitor_id)
+            if visitor:
+                return visitor
         return user_id
 
     # 兼容旧客户端 / curl 的 Bearer 方式
     if authorization is None or authorization.strip() == "":
-        return ANONYMOUS_USER
+        visitor = visitor_user_id(x_visitor_id)
+        return visitor or ANONYMOUS_USER
 
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
@@ -76,4 +102,8 @@ def get_current_user_id(
     if user_id is None:
         raise HTTPException(status_code=401, detail="无效的 API Key")
 
+    if user_id == "user_alice":
+        visitor = visitor_user_id(x_visitor_id)
+        if visitor:
+            return visitor
     return user_id

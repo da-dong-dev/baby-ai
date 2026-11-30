@@ -28,6 +28,27 @@ import { config } from '../config';
  */
 const API_KEY_STORAGE = 'baby-ai-api-key';
 
+/**
+ * 浏览器访客 ID。
+ *
+ * 公网 demo 里所有人默认用 dev-key-alice，服务端会把 Alice 按这个 ID 再分桶，
+ * 避免陌生人看到彼此的会话。存 localStorage，换浏览器/清缓存就是新访客。
+ */
+const VISITOR_STORAGE = 'baby-ai-visitor-id';
+
+function getVisitorId(): string {
+  if (typeof localStorage === 'undefined') return '';
+  let id = localStorage.getItem(VISITOR_STORAGE);
+  if (!id) {
+    id =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `visitor-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    localStorage.setItem(VISITOR_STORAGE, id);
+  }
+  return id;
+}
+
 let currentApiKey: string =
   (typeof localStorage !== 'undefined' && localStorage.getItem(API_KEY_STORAGE)) ||
   config.apiKey;
@@ -61,7 +82,7 @@ export function setApiKey(key: string): string {
  * 用 X-API-Key 而不是 Authorization，避免和边缘 Basic Auth 抢同一个头。
  */
 function authHeaders(): Record<string, string> {
-  return { 'X-API-Key': currentApiKey };
+  return { 'X-API-Key': currentApiKey, 'X-Visitor-Id': getVisitorId() };
 }
 
 /**
