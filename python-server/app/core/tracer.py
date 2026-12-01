@@ -53,11 +53,12 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _connect() -> sqlite3.Connection:
+def connect() -> sqlite3.Connection:
     parent = os.path.dirname(SESSION_DB_PATH)
     if parent:
         os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(SESSION_DB_PATH)
+    conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
     return conn
 
@@ -79,7 +80,7 @@ def record_span(
     started = start_at or _now()
     ended = end_at or _now()
     try:
-        conn = _connect()
+        conn = connect()
         try:
             conn.execute(
                 """

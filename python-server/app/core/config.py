@@ -78,6 +78,15 @@ SESSION_DB_PATH = os.getenv("SESSION_DB_PATH", "data/sessions.db")
 # 对话里复用。**不随消息回传前端**：那等于信任客户端，按 file_id 服务端查更稳。
 UPLOAD_DB_PATH = os.getenv("UPLOAD_DB_PATH", "data/uploads.db")
 
+# ---------- trace 查询 API ----------
+# 内部排障接口，默认关闭。打开后 `GET /api/traces/{trace_id}` 可读调用链；
+# 关闭时统一 404，避免把内部节点名、耗时暴露给公网。
+TRACE_API_ENABLED = os.getenv("ENABLE_TRACE_API", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 # 单个上传文件的大小上限（MB）。
 # 之前这个值只写在 .env.example 里，**代码里没有任何地方读它** —— 也就是说这个限制
 # 从来没生效过：传一个 500MB 的 PDF 会被整个读进内存。

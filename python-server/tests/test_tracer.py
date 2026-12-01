@@ -10,7 +10,7 @@ from app.core import tracer
 def db(monkeypatch, tmp_path):
     path = str(tmp_path / "sessions.db")
     monkeypatch.setattr(tracer, "SESSION_DB_PATH", path)
-    tracer._connect().close()   # 先建表：跳过写入的用例也要能查
+    tracer.connect().close()   # 先建表：跳过写入的用例也要能查
     return path
 
 
@@ -70,7 +70,7 @@ def test_write_failure_never_raises(db, monkeypatch):
     def broken():
         raise sqlite3.OperationalError("db is locked")
 
-    monkeypatch.setattr(tracer, "_connect", broken)
+    monkeypatch.setattr(tracer, "connect", broken)
 
     tracer.record_span("context:budget", trace_id="trace-4")   # 不抛
 

@@ -120,7 +120,7 @@ class ApiError extends Error {
  * @returns The JSON-parsed response body cast to the generic type `T`
  * @throws {ApiError} When the response status is not OK (outside 2xx range)
  */
-async function request<T>(
+export async function request<T>(
   endpoint: string,
   options: RequestInit = {},
 ): Promise<T> {

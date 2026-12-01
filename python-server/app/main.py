@@ -21,6 +21,7 @@ from app.services.upload_service import ALLOWED_EXTENSIONS, process_upload
 from app.api.growth import router as growth_router
 from app.api.play import router as play_router
 from app.api.sessions import router as sessions_router
+from app.api.traces import router as traces_router
 from app.core.cost_tracker import cost_tracker
 from app.core.tracer import new_trace_id, trace_id_var
 from app.utils.logger import logger
@@ -185,6 +186,7 @@ start_time = Datetime.now()
 app.include_router(growth_router)
 app.include_router(play_router)
 app.include_router(sessions_router)
+app.include_router(traces_router)
 
 # 服务身份标识。
 #

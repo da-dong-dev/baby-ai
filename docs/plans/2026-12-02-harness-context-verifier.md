@@ -195,12 +195,35 @@ span 写失败只记日志；attrs 只放阶段结果（意图、命中数、tie
 
 ### 验证
 
-- `152 passed`（原 116 条 + 新增 36 条）；
+- `163 passed`（原 116 条 + 新增 47 条）；
 - 单条 span 写入是毫秒级 SQLite insert，检索仍在 threadpool 里跑；
 - 线程池内 `trace_id_var` 可透传（有专门用例）；
 - 测试跑完后真实 `data/sessions.db` 的 span 行数不变（= 0 新增）。
 
+### 已完成：trace 查询接口 + 隐藏页
+
+| 文件 | 变化 |
+|---|---|
+| `app/core/trace_query.py` | 新增。`get_trace()`：排序、耗时、状态（ok/slow/error）、attrs 脱敏 |
+| `app/api/traces.py` | 新增。`GET /api/traces/{trace_id}`，`ENABLE_TRACE_API=false` 时 404 |
+| `app/core/config.py` | 新增 `TRACE_API_ENABLED` |
+| `client/src/services/trace-api.ts` | 新增。类型与后端一致；复用 `api.request` |
+| `client/src/pages/TracePage.tsx` | 新增。输入 trace_id + Timeline |
+| `client/src/main.tsx` | `#/debug/trace` 分流；仅 DEV 或 `VITE_ENABLE_TRACE_VIEW=true` |
+| `.env.example` / `client/.env.example` | 补两个开关的说明 |
+| `tests/test_trace_query.py` / `tests/test_traces_api.py` | 11 条：排序/耗时/状态/脱敏/缺失/开关 |
+
+状态判定：任一 span `ok=false` 或未结束 → `error`；总耗时 ≥3s → `slow`；否则 `ok`。
+脱敏：丢掉 `user_id` / `session_id` / `file_id` 等字段，字符串截断 50 字。
+
+验证：`163 passed`；前端 `npm run build` 通过；TestClient 冒烟返回
+`200 slow`（3.6s）、缺失 id `404`、开关关闭 `404`，span 顺序为
+`intent:classify → retrieval:hybrid → generate:llm`。
+
+**服务器排障步骤**：`.env` 加 `ENABLE_TRACE_API=true` 并重启后端（前端要看到页面，
+还需 `client/.env` 加 `VITE_ENABLE_TRACE_VIEW=true` 后重新 build）。发一轮对话，
+从响应头拿 `X-Trace-Id`，访问 `/#/debug/trace?trace_id=<id>`。排查完记得关掉。
+
 ### 待做
 
-- trace 查询接口 + 隐藏页（第 5 项，0.5 天）；
 - 审查 Agent（第 4 项，1.5 天）。
