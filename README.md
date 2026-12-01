@@ -38,7 +38,13 @@
 - 🔄 **多轮对话**：支持指代消解（自动识别"他/这个/那些"等代词）和意图路由
 - 🛡️ **降级策略**：检索不足时自动降级为通用回答
 - 📁 **文件上传**：支持 PDF、TXT、图片上传
+- 🧠 **上下文预算 + 摘要**：历史按 token 预算挑选，超出的旧对话压成事实摘要，长会话仍能接上早前信息
+- 🔍 **生成后审查**（默认关闭）：检查回答里的结论有没有检索证据支持，非流式重写、流式追加「补充说明」
+- 🧭 **Trace 排障**（默认关闭）：按 `X-Trace-Id` 回放一次请求的阶段与耗时，隐藏页 `/#/debug/trace`
 - 🎨 **儿童友好UI**：暖橙配色、大圆角、可爱小熊形象
+
+> 后两项由环境变量控制，默认关闭：`ENABLE_TRACE_API` / `VITE_ENABLE_TRACE_VIEW` /
+> `VERIFIER_ENABLED`，说明见 `.env.example` 与 `client/.env.example`。
 
 ## 🐍 Python 后端（推荐）
 
@@ -317,11 +323,15 @@ curl http://localhost:8010/api/health
   ↓
 3️⃣ Rerank（DeepSeek 精排，取 topK=4）
   ↓
-4️⃣ Context Builder（组装带引用标记的上下文）
+4️⃣ Context Builder（历史按 token 预算挑选 + 摘要 + 引用标记）
   ↓
 5️⃣ DeepSeek 生成回答（SSE 流式 / JSON 非流式）
   ↓
-前端展示答案 + 引用来源 + 相关性分数
+6️⃣ 答案审查（可选：VERIFIER_ENABLED=true）
+   - 非流式：结论缺证据 → 重写或拒答
+   - 流式：无法撤回已输出内容 → 追加 correction 事件
+  ↓
+前端展示答案 + 引用来源 + 相关性分数（+ 补充说明）
 ```
 
 ## 降级策略
@@ -520,6 +530,7 @@ baby-ai/
 |---|---|---|
 | `token` | `{"text":"..."}` | 文本内容块 |
 | `references` | `{"references":[...]}` | 引用来源列表 |
+| `correction` | `{"kind":"supplement|refusal","text":"..."}` | 生成后审查追加的补充说明 / 安全提示 |
 | `status` | `{"stage":"..."}` | 管道阶段状态 |
 | `done` | `{"messageId":"...","totalTokens":0}` | 流式结束 |
 | `error` | `{"code":"...","message":"..."}` | 错误信息 |
@@ -568,10 +579,11 @@ baby-ai/
 |------|------|------|
 | **权威指南提炼** | 🔴 待做 | 下载 AAP / 中华医学会儿科分会公开指南 PDF → 拆段 → DeepSeek 提炼 Q&A → 灌库。详见「灌入知识库 → 途径 3」 |
 | **用户认证系统** | 🟡 部分 | 方案 A 已打通「应用层鉴权 + 多租户隔离」（API Key → user_id，全查询 `WHERE user_id=?` 过滤，见 `app/core/auth.py`）；完整的登录/注册 + JWT 签发刷新待补 |
-| **对话持久化存储** | ✅ 已实现 | 会话历史已落盘 SQLite（`data/sessions.db`），服务重启不丢，按 `user_id + session_id` 隔离，保留最近 10 轮 |
+| **对话持久化存储** | ✅ 已实现 | 会话历史落盘 SQLite（`data/sessions.db`），按 `user_id + session_id` 隔离；存储保留最近 100 条，进 prompt 的历史按 8000 token 总预算挑选（历史可用 3400），超出部分压成摘要 |
+| **答案审查 Agent** | 🟡 部分 | 生成 → 校验 → 重写/拒答已接入主链路，`VERIFIER_ENABLED` 默认关闭；faithfulness / correctness 的效果评测（V7）待跑 |
 | **跨会话记忆** | 🟡 部分 | `user_profile.py` 的提取 / 保存 / 读取都写好了，但**只接在 `/api/agent/unified` 上**，而前端不调该端点 —— 主聊天链路（`/api/chat/stream`）并没有注入。详见 [docs/todo.md](docs/todo.md) 第 1 条 |
 | **聊天与成长数据联动** | 🔴 待做 | 让 AI 知道用户录入的宝宝月龄 / 身高体重。聊天链路目前完全没有这些数据（`profile_text` 参数已就位但没传）。方案与三条边界见 [docs/todo.md](docs/todo.md) 第 1 条 |
-| **自动化测试** | 🟡 部分 | 后端 pytest 已覆盖 62 例（growth/play/cache/熔断/session 持久化/流式预算与取消等）；前端 Vitest 待补 |
+| **自动化测试** | 🟡 部分 | 后端 pytest 已覆盖 193 例（会话/摘要/检索门控/trace/审查 Agent 等）；前端 Vitest 待补 |
 | **移动端适配** | 🟡 中 | 前端当前以桌面端为主，移动端仅在 `index.html` 设置了 viewport，部分组件在窄屏下体验待优化 |
 | **多语言支持** | 🟢 低 | 目前仅支持中文，包括 UI 文案和 AI 回复。后续可通过 i18n 扩展英文等多语言 |
 
