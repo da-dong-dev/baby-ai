@@ -155,3 +155,61 @@ def test_get_session_messages_restores_answers_and_references(db):
 
 def test_get_session_messages_unknown_session_is_empty(db):
     assert session.get_session_messages(USER, "s_unknown") == []
+
+
+# ===============================================================
+# 上下文预算用：带 id 的历史 + 会话摘要
+# ===============================================================
+
+def test_get_context_messages_returns_ids(db):
+    session.add_user_message(USER, "s_ctx", "第一句")
+    session.add_assitant_message(USER, "s_ctx", "第一答")
+
+    messages = session.get_context_messages(USER, "s_ctx")
+
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[0]["id"] < messages[1]["id"]
+    assert messages[0]["content"] == "第一句"
+
+
+def test_context_messages_respect_storage_limit(db):
+    for i in range(session.MAX_STORED_MESSAGES + 5):
+        session.add_user_message(USER, "s_ctx_limit", f"消息{i}")
+
+    messages = session.get_context_messages(USER, "s_ctx_limit")
+
+    assert len(messages) == session.MAX_STORED_MESSAGES
+
+
+def test_summary_roundtrip(db):
+    assert session.get_summary(USER, "s_sum") == (0, "")
+
+    session.save_summary(USER, "s_sum", 42, "宝宝 8 个月，对牛奶蛋白过敏")
+
+    up_to_id, summary = session.get_summary(USER, "s_sum")
+    assert up_to_id == 42
+    assert summary == "宝宝 8 个月，对牛奶蛋白过敏"
+
+
+def test_summary_overwrites(db):
+    session.save_summary(USER, "s_sum", 10, "旧摘要")
+    session.save_summary(USER, "s_sum", 20, "新摘要")
+
+    assert session.get_summary(USER, "s_sum") == (20, "新摘要")
+
+
+def test_empty_summary_is_not_saved(db):
+    session.save_summary(USER, "s_sum", 10, "有内容")
+    session.save_summary(USER, "s_sum", 20, "   ")
+
+    assert session.get_summary(USER, "s_sum") == (10, "有内容")
+
+
+def test_summary_is_isolated_per_user_and_session(db):
+    session.save_summary("user_alice", "s1", 10, "alice 的摘要")
+    session.save_summary("user_bob", "s1", 20, "bob 的摘要")
+    session.save_summary("user_alice", "s2", 30, "另一个会话")
+
+    assert session.get_summary("user_alice", "s1") == (10, "alice 的摘要")
+    assert session.get_summary("user_bob", "s1") == (20, "bob 的摘要")
+    assert session.get_summary("user_alice", "s2") == (30, "另一个会话")

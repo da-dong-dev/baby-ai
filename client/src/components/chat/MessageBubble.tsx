@@ -123,6 +123,26 @@ export const MessageBubble = memo(function MessageBubble({
             </>
           )}
 
+          {/* 审查 Agent 的补充说明/安全提示：单独成块，不覆盖正文。
+              流式期间正文已经发出去，这里只做「追加解释」，让用户知道
+              哪部分结论证据不足。 */}
+          {!isUser && message.correction && (
+            <div
+              className={`${styles.correctionBlock} ${
+                message.correction.kind === 'refusal' ? styles.correctionRefusal : ''
+              }`}
+            >
+              <span className={styles.correctionTitle}>
+                {message.correction.kind === 'refusal' ? '⚠️ 安全提示' : '📌 补充说明'}
+              </span>
+              <div className="markdown-content">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {message.correction.text}
+                </ReactMarkdown>
+              </div>
+            </div>
+          )}
+
           {/* 错误提示：仅当 message.error 非空时渲染 */}
           {message.error && (
             <p className={styles.errorText}>⚠️ {message.error}</p>

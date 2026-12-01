@@ -13,7 +13,20 @@ from app.services.prompt import buildPromptTest
 from app.services.llm import FALLBACK_TEXT, call_deepseek, generate_stream_with_interrupt_and_fallback
 from app.services.pipeline.rewrite import rewrite_query
 from app.services.pipeline.intent import IntentResult, route_intent
-from app.services.pipeline.session import add_assitant_message, add_user_message, get_history
+from app.services.pipeline.session import (
+    add_assitant_message,
+    add_user_message,
+    get_context_messages,
+    get_history,
+    get_summary,
+    save_summary,
+)
+from app.services.pipeline.history_budget import (
+    fit_messages,
+    plan_history,
+    summarize,
+)
+from app.core.tracer import trace_span
 from app.services.rag.reranker import rerank
 from app.utils.logger import logger
 from app.core.cache import TTLCache
@@ -22,7 +35,10 @@ from app.core.config import (
     RAG_CACHE_MAXSIZE,
     RERANK_CANDIDATES,
     RERANK_TOP_K,
+    VERIFIER_ENABLED,
 )
+from app.services.agents import verifier
+from app.services.agents.verifier import REFUSAL_TEXT
 
 # 防注入安全指令（追加到所有 System Prompt 末尾）
 DEFENSE_PROMPT = """
@@ -70,22 +86,27 @@ def _cache_key(query: str) -> str:
 def _build_messages(
     user_message: str,
     context_docs: list[str],
-    histroy: Optional[list[ChatHistoryEntry]],
+    histroy: Optional[list],
     intent_result: IntentResult,
     profile_text: str = "",  # 跨会话用户画像，注入 System Prompt
+    summary: str = "",       # 更早对话的事实摘要（超预算时生成）
 ) -> list[ChatMessage]:
     messages = []
 
-    # 1. System Prompt（意图路由 + 用户画像 + 安全指令）
+    # 1. System Prompt（意图路由 + 用户画像 + 摘要 + 安全指令）
     parts = [intent_result.prompt]
     if profile_text:
         parts.append(profile_text)
+    if summary:
+        parts.append(f"【对话摘要（更早的内容）】\n{summary}")
     parts.append(DEFENSE_PROMPT)
     messages.append(ChatMessage(role="system", content="\n\n".join(parts)))
-    # 2. 历史
+    # 2. 历史：可能是 ChatHistoryEntry，也可能是预算模块挑出的 dict
     if histroy:
         for h in histroy:
-            messages.append(ChatMessage(role=h.role, content=h.content))
+            role = h["role"] if isinstance(h, dict) else h.role
+            content = h["content"] if isinstance(h, dict) else h.content
+            messages.append(ChatMessage(role=role, content=content))
 
     # 3. 近因补强：消息超过 6 条时在末尾再强调一次
     if len(messages) > 6:
@@ -96,6 +117,56 @@ def _build_messages(
     messages.append(ChatMessage(role="user", content=user_content))
 
     return messages
+
+
+def _prepare_context(
+    user_id: str,
+    session_id: str,
+    client_history: list,
+) -> tuple[list, str]:
+    """按 token 预算挑历史，超出的旧消息压成摘要。
+
+    返回 `(进上下文的历史, 摘要)`。服务端没有历史时退回客户端传来的历史：
+    那种情况无法用消息 id 锚定摘要边界，只做预算截断（`fit_messages`）。
+
+    **摘要失败不影响回答**：`summarize` 返回 None 就沿用旧摘要，
+    被丢弃的消息照样不进上下文，本轮正常回答。
+    """
+    context_messages = get_context_messages(user_id, session_id)
+    if not context_messages:
+        return fit_messages(list(client_history or [])), ""
+
+    up_to_id, summary = get_summary(user_id, session_id)
+    with trace_span("context:budget", candidates=len(context_messages)) as stage:
+        plan = plan_history(context_messages, summary=summary, up_to_id=up_to_id)
+        stage.update(
+            selected=len(plan.messages),
+            dropped=len(plan.dropped),
+            used_tokens=plan.used_tokens,
+            has_summary=bool(summary),
+        )
+
+    if plan.should_summarize:
+        with trace_span(
+            "context:summarize",
+            batch=len(plan.summary_batch),
+            dropped=len(plan.dropped),
+            cover_id=plan.cover_id,
+        ) as stage:
+            new_summary = summarize(plan.summary, plan.summary_batch)
+            stage["succeeded"] = bool(new_summary)
+        if new_summary:
+            # 本轮先用上，写库失败也不影响回答；下一轮最多再摘要一次
+            try:
+                save_summary(user_id, session_id, plan.cover_id, new_summary)
+            except Exception as exc:
+                logger.warning(
+                    "[上下文] 摘要落库失败，本轮使用内存摘要: %s: %s",
+                    type(exc).__name__, exc,
+                )
+            summary = new_summary
+
+    return plan.messages, summary
 
 
 def get_rag_context(
@@ -119,6 +190,7 @@ def get_rag_context(
         references:      带 id + text 的结构化引用列表（返回给前端展示）
         cache_key:       缓存 key（改写后的 query 规范化结果）
         can_cache_answer: 能否缓存答案（无历史上下文、且没带附件的 FAQ 场景才为 True）
+        intent:          意图标签（审查 Agent 的触发条件之一）
     """
 
     def checkpoint(stage: str) -> None:
@@ -134,10 +206,17 @@ def get_rag_context(
     # 1. 取服务端历史（如果客户端没传，用服务端的）
     server_history = get_history(user_id, session_id)
     history = client_history if client_history else server_history
-    checkpoint("取历史")
+
+    # 1b. 上下文预算：服务端完整历史按 token 挑选，装不下的旧消息压成摘要。
+    #     `history` 仍只服务改写/意图/缓存判断（固定 16 条窗口），
+    #     真正进 prompt 的历史用 `context_history`。
+    context_history, summary = _prepare_context(user_id, session_id, client_history)
+    checkpoint("上下文预算")
 
     # 2. 改写（内部会调 LLM）
-    rewrite_result = rewrite_query(user_message, history)
+    with trace_span("query:rewrite") as stage:
+        rewrite_result = rewrite_query(user_message, history)
+        stage["rewritten"] = rewrite_result.wasRewritten
     message = rewrite_result.wasRewritten and rewrite_result.rewrittenQuery or user_message
     checkpoint("查询改写")
 
@@ -162,7 +241,9 @@ def get_rag_context(
         if file_context:
             logger.info("[文件归类] 参与意图判定：%s", file_context)
 
-    intent_result = route_intent(message, file_context)
+    with trace_span("intent:classify", has_file=bool(file_context)) as stage:
+        intent_result = route_intent(message, file_context)
+        stage["intent"] = intent_result.intent
     logger.info("[意图路由] 类别: %s", intent_result.intent)
     checkpoint("意图路由")
 
@@ -200,11 +281,16 @@ def get_rag_context(
             # RRF 排名融合。原来走的是线性加权（alpha=0.7），但稠密分和稀疏分的量纲
             # 本来就不可比，加权前得各自归一化，而归一化方式本身又是一个要调的超参。
             # RRF 只用「排名」不用「分数」，省掉这一层，且对异常分更稳。
-            results = hybrid_search_rrf(message, top_k=RERANK_CANDIDATES)
+            with trace_span("retrieval:hybrid", top_k=RERANK_CANDIDATES) as stage:
+                results = hybrid_search_rrf(message, top_k=RERANK_CANDIDATES)
+                stage["hits"] = len(results)
             checkpoint("混合检索")
 
             # 精排：BGE → DeepSeek → 原始距离排序（DeepSeek 兜底时会调 LLM）
-            ranked_result = rerank(message, results, top_k=RERANK_TOP_K)
+            with trace_span("rerank:bge") as stage:
+                ranked_result = rerank(message, results, top_k=RERANK_TOP_K)
+                stage["tier"] = ranked_result.get("tier")
+                stage["docs"] = len(ranked_result["rankedDocuments"])
             checkpoint("精排")
 
             # 文本列表（给 buildPrompt 拼 prompt 用）
@@ -272,7 +358,9 @@ def get_rag_context(
     # emergency 仍然跳过：急救以标准响应为准，不让上传内容改变处置优先级。
     # 这一条是**有意保留**的，不是漏改。
     if file_id and intent_result.intent != "emergency":
-        file_docs = search_by_file(message, file_id, top_k=5, user_id=user_id)
+        with trace_span("retrieval:file") as stage:
+            file_docs = search_by_file(message, file_id, top_k=5, user_id=user_id)
+            stage["hits"] = len(file_docs)
         if file_docs:
             file_refs = [Reference(id=d.id or "", text=d.text) for d in file_docs]
             references = file_refs + references
@@ -280,8 +368,10 @@ def get_rag_context(
             logger.info("[文件上下文] 命中 %s 的 %d 个 chunks", file_id, len(file_docs))
 
     # 5. 拼 messages（纯字符串拼接，很快，但仍放在最后的取消点之后）
-    messages = _build_messages(message, context_docs, history, intent_result)
-    return messages, references, cache_key, can_cache_answer
+    messages = _build_messages(
+        message, context_docs, context_history, intent_result, summary=summary
+    )
+    return messages, references, cache_key, can_cache_answer, intent_result.intent
 
 
 
@@ -298,6 +388,66 @@ def _is_cacheable(answer: str | None) -> bool:
     return bool((answer or "").strip()) and answer != FALLBACK_TEXT
 
 
+def _check_answer(question: str, answer: str, references: list, intent: str):
+    """按触发策略跑一次归因校验；跳过/失败都返回 None。
+
+    trace 无论跑没跑都记一条：排查时要能回答「这轮为什么没有校验」。
+    """
+    run, reason = verifier.should_verify(
+        enabled=VERIFIER_ENABLED,
+        intent=intent,
+        references=references,
+        answer=answer,
+    )
+    with trace_span("verify:grounding", trigger=reason) as stage:
+        if not run:
+            stage["skipped"] = True
+            return None
+        result = verifier.check(question, answer, references)
+        stage.update(
+            verdict=result.verdict,
+            verifier_ok=result.ok,
+            supported=len(result.supported),
+            unsupported=len(result.unsupported),
+        )
+        return result
+
+
+def _verified_answer(
+    question: str, answer: str, references: list, intent: str
+) -> tuple[str, bool, Optional[str]]:
+    """非流式：返回 `(最终回答, 是否改动, 改动类型)`。
+
+    ungrounded 的情况**整段替换**：保留原回答会让评测里的 faithfulness
+    仍然按原文判分，等于没修。流式场景没法撤回，只能追加（见
+    `_stream_correction`）。
+    """
+    result = _check_answer(question, answer, references, intent)
+    if result is None or not result.ok or result.verdict == "pass":
+        return answer, False, None
+    if result.verdict == "refuse":
+        return REFUSAL_TEXT, True, "refusal"
+    revised = verifier.revise(question, answer, references, result.unsupported)
+    if not revised:
+        return answer, False, None
+    return revised, True, "revise"
+
+
+def _stream_correction(
+    question: str, answer: str, references: list, intent: str
+) -> Optional[dict]:
+    """流式：生成追加的补充说明/安全提示；没有问题时返回 None。"""
+    result = _check_answer(question, answer, references, intent)
+    if result is None or not result.ok or result.verdict == "pass":
+        return None
+    if result.verdict == "refuse":
+        return {"kind": "refusal", "text": REFUSAL_TEXT}
+    text = verifier.supplement(question, answer, references, result.unsupported)
+    if not text:
+        return None
+    return {"kind": "supplement", "text": text}
+
+
 def execute_rag_pipeline(
     user_message: str,
     session_id: str,
@@ -306,18 +456,30 @@ def execute_rag_pipeline(
     file_id: Optional[str] = None,
 ) -> dict:
     """非流式 RAG 管道"""
-    messages, references, cache_key, can_cache_answer = get_rag_context(
+    messages, references, cache_key, can_cache_answer, intent = get_rag_context(
         user_message, session_id, client_history, user_id, file_id,
     )
 
     # 答案缓存：仅无历史（FAQ）时启用，命中则跳过 LLM 调用
     answer = answer_cache.get(cache_key) if can_cache_answer else None
+    ungrounded = False
     if answer is None:
-        answer = call_deepseek(messages)
-        if can_cache_answer and _is_cacheable(answer):
+        with trace_span("generate:llm", stream=False, messages=len(messages)) as stage:
+            answer = call_deepseek(messages)
+            stage["answer_chars"] = len(answer or "")
+            stage["fallback"] = answer == FALLBACK_TEXT
+
+        answer, verified, kind = _verified_answer(
+            user_message, answer, references, intent
+        )
+        ungrounded = kind == "refusal"
+
+        # 校验改过的答案不进缓存：缓存 key 只有问题文本，会把「这轮证据不足」
+        # 的修正固化给之后所有相同提问。
+        if can_cache_answer and not verified and _is_cacheable(answer):
             answer_cache.set(cache_key, answer)
         elif can_cache_answer:
-            logger.warning("[缓存] 回答为空或来自降级兜底,跳过缓存: %s", cache_key)
+            logger.warning("[缓存] 回答为空、被校验修正或来自降级兜底,跳过缓存: %s", cache_key)
     else:
         logger.info("[缓存] 答案命中: %s", cache_key)
 
@@ -331,7 +493,7 @@ def execute_rag_pipeline(
         [r.model_dump() for r in references],
     )
 
-    return {"answer": answer, "references": references}
+    return {"answer": answer, "references": references, "ungrounded": ungrounded}
 
 
 async def _watch_disconnect(
@@ -407,7 +569,7 @@ async def execute_rag_stream(
         # 会把它按住整整数十秒（实测：期间 /api/health 从 1.3ms 变成 38.2 秒，
         # 前端随后发起的提问全部排队干等）。
         try:
-            messages, references, _cache_key, _can_cache_answer = await run_in_threadpool(
+            messages, references, _cache_key, _can_cache_answer, intent = await run_in_threadpool(
                 get_rag_context,
                 user_message,
                 session_id,
@@ -427,11 +589,34 @@ async def execute_rag_stream(
         )
         yield f"event: references\ndata: {refs_json}\n\n"
 
-        async for chunk in generate_stream_with_interrupt_and_fallback(messages, request):
-            answer_parts.append(chunk)
-            # token 包装成 SSE 事件：generate_stream 内部 yield 的是裸文本，
-            # 前端 useSSE 期望 `event: token`，data 为 {text} 对象（兼容纯字符串）
-            yield f"event: token\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+        with trace_span("generate:llm", stream=True, messages=len(messages)) as stage:
+            async for chunk in generate_stream_with_interrupt_and_fallback(messages, request):
+                answer_parts.append(chunk)
+                # token 包装成 SSE 事件：generate_stream 内部 yield 的是裸文本，
+                # 前端 useSSE 期望 `event: token`，data 为 {text} 对象（兼容纯字符串）
+                yield f"event: token\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+            stage["answer_chars"] = len("".join(answer_parts))
+
+        # 生成结束后再校验：不占首 token 延迟；流式没法撤回，只能追加说明。
+        # 用户已点「停止」就不再多花一次 LLM 调用。
+        if not abort.is_set():
+            correction = await run_in_threadpool(
+                _stream_correction,
+                user_message,
+                "".join(answer_parts),
+                references,
+                intent,
+            )
+            if correction:
+                label = "安全提示" if correction["kind"] == "refusal" else "补充说明"
+                # 落库用合并后的文本：刷新恢复时要能看到这段补充，
+                # 前端在流式期间则单独渲染成块，避免和正文混在一起。
+                answer_parts.append(f"\n\n【{label}】\n{correction['text']}")
+                yield (
+                    "event: correction\ndata: "
+                    + json.dumps(correction, ensure_ascii=False)
+                    + "\n\n"
+                )
 
         yield f"event: done\ndata: {{}}\n\n"
     finally:

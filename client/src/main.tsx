@@ -19,8 +19,16 @@ import ReactDOM from 'react-dom/client';
 import { App as AntdApp, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import App from './App';
+import { TracePage } from './pages/TracePage';
 import { antdTheme } from './theme';
 import './styles/global.less';
+
+// 隐藏排障页：开发模式自动开放，生产要显式开 VITE_ENABLE_TRACE_VIEW=true
+// 并同时打开后端 ENABLE_TRACE_API。项目没有路由，用 hash 分流。
+const traceViewEnabled =
+  import.meta.env.DEV || import.meta.env.VITE_ENABLE_TRACE_VIEW === 'true';
+const hashPath = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+const isTraceView = traceViewEnabled && hashPath === 'debug/trace';
 
 // Mount the React application into the DOM.
 // The non-null assertion (!) is safe here because index.html is guaranteed to
@@ -42,7 +50,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     */}
     <ConfigProvider theme={antdTheme} locale={zhCN}>
       <AntdApp>
-        <App />
+        {isTraceView ? <TracePage /> : <App />}
       </AntdApp>
     </ConfigProvider>
   </React.StrictMode>

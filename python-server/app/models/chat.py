@@ -23,6 +23,10 @@ class Reference(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     references: list[Reference] = []
+    # 审查判定「关键结论无证据、已改为拒答」时为 True。
+    # 前端/evalflow 可以不读；加这个字段是为了让调用方能区分「正常回答」
+    # 和「安全兜底」，而不是只能靠匹配文案。
+    ungrounded: bool = False
 
 
 class ChatOptions(BaseModel):

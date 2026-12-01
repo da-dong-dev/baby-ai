@@ -51,6 +51,14 @@ interface ImportMetaEnv {
    * @readonly — injected at build time by Vite.
    */
   readonly VITE_API_BASE_URL: string;
+
+  /**
+   * 是否在构建产物里开放隐藏排障页 `#/debug/trace`。
+   *
+   * 开发模式（`import.meta.env.DEV`）自动开放；生产默认关闭，
+   * 需要显式设为 `"true"` 并同时把后端 `ENABLE_TRACE_API` 打开。
+   */
+  readonly VITE_ENABLE_TRACE_VIEW?: string;
 }
 
 /**
