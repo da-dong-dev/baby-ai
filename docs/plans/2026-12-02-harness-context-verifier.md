@@ -1,0 +1,147 @@
+# Harness 增强方案（分支 feat/harness-context-verifier）
+
+> 2026-12-02。范围：上下文压缩、trace、审查 Agent、trace 查询页。
+> 目标：每项都有「为什么做 / 怎么做 / 怎么验证」，不堆功能。
+
+---
+
+## 1. 上下文预算 + 摘要
+
+### 现状
+
+- 历史由 `pipeline/session.py` 存取，`chat_service` 取服务端历史或客户端历史；
+- 只保留最近若干轮，没有 token 预算，也没有摘要；
+- 长会话会超上下文，或者把早期关键信息挤掉。
+
+### 方案
+
+1. `services/pipeline/history_budget.py`
+   - 总预算 8000 token，扣除系统提示、检索证据、输出预留、摘要段；
+   - 字符估算：中文按 1 字 ≈ 1 token，英文按 4 字符 ≈ 1 token；
+2. 超预算时，把最老一半消息压成事实摘要；
+   - 摘要调用 DeepSeek，temperature=0，超时 3s；
+   - 摘要失败/超时就保留旧摘要，本轮继续；
+   - 摘要边界用消息 id 锚定，不用“第几条”；
+3. `_build_messages` 使用「摘要 + 最近 K 轮 + 当前问题」。
+
+### 验收
+
+- 30 轮对话后仍能回答早期提到的事实；
+- 摘要失败不影响回答；
+- 单测覆盖：不超预算、超预算、摘要失败、边界回退。
+
+---
+
+## 2. trace_span 与阶段埋点
+
+### 现状
+
+- 只有日志，没有 trace 表；
+- 排查「慢在检索、精排还是生成」只能靠猜。
+
+### 方案
+
+1. 新增 `trace_span` 表：`trace_id / span_id / parent_span_id / name / start_at / end_at / attrs`，`trace_id` 建索引；
+2. 中间件生成或透传 `X-Trace-Id`，写入 ContextVar，响应头回写；
+3. 埋点：
+   - `intent:classify`
+   - `retrieval:hybrid`
+   - `rerank:bge`
+   - `generate:llm`
+   - `verify:grounding`（审查 Agent 上线后）
+4. `record_span` 写失败只打日志，不影响主流程。
+
+### 验收
+
+- 任一请求能按 trace_id 还原阶段顺序和耗时；
+- span 写入失败时接口仍正常。
+
+---
+
+## 3. 审查 Agent（生成 → 校验 → 重写/拒答）
+
+### 现状
+
+- 生成后直接返回，没有答案-证据一致性检查；
+- v3 回归：correctness 0.983、faithfulness 0.244。
+
+### 方案
+
+1. `services/agents/verifier.py`
+   - 输入：question、answer、references；
+   - 输出 JSON：`supported / unsupported / verdict`；
+   - temperature=0，超时 5s，失败按“通过”处理。
+2. 触发条件（不是每轮都跑）：
+   - 意图属于疾病/用药；或
+   - 精排 top1 < 0.3；或
+   - 答案长度 > 200 字。
+3. 失败处理：
+   - 少量 unsupported：严格 prompt 重写一次，追加 `event: correction`；
+   - 大量 unsupported：追加拒答/就医提示，meta 标记 `ungrounded`；
+   - 已流式输出的内容不撤回，前端把 correction 渲染成「补充说明」。
+4. 评测：v3 改前/改后，faithfulness、correctness、拒答率、延迟。
+
+### 验收
+
+- faithfulness 上升；
+- correctness 下降 ≤2pt；
+- P50 延迟增加 ≤5s；
+- 抽 5 条人工核对 verifier 没有明显误判。
+
+---
+
+## 4. trace 查询页（新增）
+
+### 为什么 baby 也要有
+
+- 移植 tracer 后，span 已落库，没有查看入口等于只做了一半；
+- 面试讲「三个项目都有可观测性」时，baby 需要能现场演示；
+- 排查「为什么这个回答慢/空」时，按 trace_id 看阶段耗时最直接。
+
+### 和 ecom 的差异
+
+| | ecom | baby |
+|---|---|---|
+| 用户 | 演示/内部 | C 端用户 |
+| 入口 | 独立 `/traces` 页面 | 隐藏路由或仅开发模式 |
+| 列表 | 最近失败/慢请求 | 只按 trace_id 查，不做列表 |
+| 目的 | 排障 + 演示 | 排障 |
+
+### 后端
+
+```
+GET /api/traces/{trace_id}
+```
+
+- 返回按 `start_at` 排序的 spans；
+- `ENABLE_TRACE_API=false` 时返回 404，和 ecom 的 `/api/eval/*` 一致；
+- attrs 脱敏：问题截断 50 字，去掉 user_id、file_id、会话 id。
+
+### 前端
+
+- 不做独立导航页，用隐藏路由：`/#/debug/trace?trace_id=xxx`；
+- 只在 `import.meta.env.DEV` 或 `VITE_ENABLE_TRACE_VIEW=true` 时渲染入口；
+- 内容：一个 Timeline，显示阶段名、耗时、状态，点开看 attrs。
+
+### 验收
+
+- 从响应头拿到 trace_id，页面能还原节点顺序和耗时；
+- 生产构建默认不显示入口；
+- 未开启接口时返回 404。
+
+### 工期
+
+0.5 天，放在 tracer 之后做，不单独占一天。
+
+---
+
+## 执行顺序
+
+| 顺序 | 任务 | 工期 |
+|---|---|---|
+| 1 | 上下文预算 + 摘要 | 1 天 |
+| 2 | trace_span + 埋点 | 1 天 |
+| 3 | trace 查询接口 + 隐藏页 | 0.5 天 |
+| 4 | 审查 Agent | 1.5 天 |
+
+每天留 1 小时练项目讲法；分支验证通过后再合并 `main`。
