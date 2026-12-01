@@ -13,7 +13,20 @@ from app.services.prompt import buildPromptTest
 from app.services.llm import FALLBACK_TEXT, call_deepseek, generate_stream_with_interrupt_and_fallback
 from app.services.pipeline.rewrite import rewrite_query
 from app.services.pipeline.intent import IntentResult, route_intent
-from app.services.pipeline.session import add_assitant_message, add_user_message, get_history
+from app.services.pipeline.session import (
+    add_assitant_message,
+    add_user_message,
+    get_context_messages,
+    get_history,
+    get_summary,
+    save_summary,
+)
+from app.services.pipeline.history_budget import (
+    fit_messages,
+    plan_history,
+    summarize,
+)
+from app.core.tracer import trace_span
 from app.services.rag.reranker import rerank
 from app.utils.logger import logger
 from app.core.cache import TTLCache
@@ -70,22 +83,27 @@ def _cache_key(query: str) -> str:
 def _build_messages(
     user_message: str,
     context_docs: list[str],
-    histroy: Optional[list[ChatHistoryEntry]],
+    histroy: Optional[list],
     intent_result: IntentResult,
     profile_text: str = "",  # 跨会话用户画像，注入 System Prompt
+    summary: str = "",       # 更早对话的事实摘要（超预算时生成）
 ) -> list[ChatMessage]:
     messages = []
 
-    # 1. System Prompt（意图路由 + 用户画像 + 安全指令）
+    # 1. System Prompt（意图路由 + 用户画像 + 摘要 + 安全指令）
     parts = [intent_result.prompt]
     if profile_text:
         parts.append(profile_text)
+    if summary:
+        parts.append(f"【对话摘要（更早的内容）】\n{summary}")
     parts.append(DEFENSE_PROMPT)
     messages.append(ChatMessage(role="system", content="\n\n".join(parts)))
-    # 2. 历史
+    # 2. 历史：可能是 ChatHistoryEntry，也可能是预算模块挑出的 dict
     if histroy:
         for h in histroy:
-            messages.append(ChatMessage(role=h.role, content=h.content))
+            role = h["role"] if isinstance(h, dict) else h.role
+            content = h["content"] if isinstance(h, dict) else h.content
+            messages.append(ChatMessage(role=role, content=content))
 
     # 3. 近因补强：消息超过 6 条时在末尾再强调一次
     if len(messages) > 6:
@@ -96,6 +114,56 @@ def _build_messages(
     messages.append(ChatMessage(role="user", content=user_content))
 
     return messages
+
+
+def _prepare_context(
+    user_id: str,
+    session_id: str,
+    client_history: list,
+) -> tuple[list, str]:
+    """按 token 预算挑历史，超出的旧消息压成摘要。
+
+    返回 `(进上下文的历史, 摘要)`。服务端没有历史时退回客户端传来的历史：
+    那种情况无法用消息 id 锚定摘要边界，只做预算截断（`fit_messages`）。
+
+    **摘要失败不影响回答**：`summarize` 返回 None 就沿用旧摘要，
+    被丢弃的消息照样不进上下文，本轮正常回答。
+    """
+    context_messages = get_context_messages(user_id, session_id)
+    if not context_messages:
+        return fit_messages(list(client_history or [])), ""
+
+    up_to_id, summary = get_summary(user_id, session_id)
+    with trace_span("context:budget", candidates=len(context_messages)) as stage:
+        plan = plan_history(context_messages, summary=summary, up_to_id=up_to_id)
+        stage.update(
+            selected=len(plan.messages),
+            dropped=len(plan.dropped),
+            used_tokens=plan.used_tokens,
+            has_summary=bool(summary),
+        )
+
+    if plan.should_summarize:
+        with trace_span(
+            "context:summarize",
+            batch=len(plan.summary_batch),
+            dropped=len(plan.dropped),
+            cover_id=plan.cover_id,
+        ) as stage:
+            new_summary = summarize(plan.summary, plan.summary_batch)
+            stage["succeeded"] = bool(new_summary)
+        if new_summary:
+            # 本轮先用上，写库失败也不影响回答；下一轮最多再摘要一次
+            try:
+                save_summary(user_id, session_id, plan.cover_id, new_summary)
+            except Exception as exc:
+                logger.warning(
+                    "[上下文] 摘要落库失败，本轮使用内存摘要: %s: %s",
+                    type(exc).__name__, exc,
+                )
+            summary = new_summary
+
+    return plan.messages, summary
 
 
 def get_rag_context(
@@ -134,10 +202,17 @@ def get_rag_context(
     # 1. 取服务端历史（如果客户端没传，用服务端的）
     server_history = get_history(user_id, session_id)
     history = client_history if client_history else server_history
-    checkpoint("取历史")
+
+    # 1b. 上下文预算：服务端完整历史按 token 挑选，装不下的旧消息压成摘要。
+    #     `history` 仍只服务改写/意图/缓存判断（固定 16 条窗口），
+    #     真正进 prompt 的历史用 `context_history`。
+    context_history, summary = _prepare_context(user_id, session_id, client_history)
+    checkpoint("上下文预算")
 
     # 2. 改写（内部会调 LLM）
-    rewrite_result = rewrite_query(user_message, history)
+    with trace_span("query:rewrite") as stage:
+        rewrite_result = rewrite_query(user_message, history)
+        stage["rewritten"] = rewrite_result.wasRewritten
     message = rewrite_result.wasRewritten and rewrite_result.rewrittenQuery or user_message
     checkpoint("查询改写")
 
@@ -162,7 +237,9 @@ def get_rag_context(
         if file_context:
             logger.info("[文件归类] 参与意图判定：%s", file_context)
 
-    intent_result = route_intent(message, file_context)
+    with trace_span("intent:classify", has_file=bool(file_context)) as stage:
+        intent_result = route_intent(message, file_context)
+        stage["intent"] = intent_result.intent
     logger.info("[意图路由] 类别: %s", intent_result.intent)
     checkpoint("意图路由")
 
@@ -200,11 +277,16 @@ def get_rag_context(
             # RRF 排名融合。原来走的是线性加权（alpha=0.7），但稠密分和稀疏分的量纲
             # 本来就不可比，加权前得各自归一化，而归一化方式本身又是一个要调的超参。
             # RRF 只用「排名」不用「分数」，省掉这一层，且对异常分更稳。
-            results = hybrid_search_rrf(message, top_k=RERANK_CANDIDATES)
+            with trace_span("retrieval:hybrid", top_k=RERANK_CANDIDATES) as stage:
+                results = hybrid_search_rrf(message, top_k=RERANK_CANDIDATES)
+                stage["hits"] = len(results)
             checkpoint("混合检索")
 
             # 精排：BGE → DeepSeek → 原始距离排序（DeepSeek 兜底时会调 LLM）
-            ranked_result = rerank(message, results, top_k=RERANK_TOP_K)
+            with trace_span("rerank:bge") as stage:
+                ranked_result = rerank(message, results, top_k=RERANK_TOP_K)
+                stage["tier"] = ranked_result.get("tier")
+                stage["docs"] = len(ranked_result["rankedDocuments"])
             checkpoint("精排")
 
             # 文本列表（给 buildPrompt 拼 prompt 用）
@@ -272,7 +354,9 @@ def get_rag_context(
     # emergency 仍然跳过：急救以标准响应为准，不让上传内容改变处置优先级。
     # 这一条是**有意保留**的，不是漏改。
     if file_id and intent_result.intent != "emergency":
-        file_docs = search_by_file(message, file_id, top_k=5, user_id=user_id)
+        with trace_span("retrieval:file") as stage:
+            file_docs = search_by_file(message, file_id, top_k=5, user_id=user_id)
+            stage["hits"] = len(file_docs)
         if file_docs:
             file_refs = [Reference(id=d.id or "", text=d.text) for d in file_docs]
             references = file_refs + references
@@ -280,7 +364,9 @@ def get_rag_context(
             logger.info("[文件上下文] 命中 %s 的 %d 个 chunks", file_id, len(file_docs))
 
     # 5. 拼 messages（纯字符串拼接，很快，但仍放在最后的取消点之后）
-    messages = _build_messages(message, context_docs, history, intent_result)
+    messages = _build_messages(
+        message, context_docs, context_history, intent_result, summary=summary
+    )
     return messages, references, cache_key, can_cache_answer
 
 
@@ -313,7 +399,10 @@ def execute_rag_pipeline(
     # 答案缓存：仅无历史（FAQ）时启用，命中则跳过 LLM 调用
     answer = answer_cache.get(cache_key) if can_cache_answer else None
     if answer is None:
-        answer = call_deepseek(messages)
+        with trace_span("generate:llm", stream=False, messages=len(messages)) as stage:
+            answer = call_deepseek(messages)
+            stage["answer_chars"] = len(answer or "")
+            stage["fallback"] = answer == FALLBACK_TEXT
         if can_cache_answer and _is_cacheable(answer):
             answer_cache.set(cache_key, answer)
         elif can_cache_answer:
@@ -427,11 +516,13 @@ async def execute_rag_stream(
         )
         yield f"event: references\ndata: {refs_json}\n\n"
 
-        async for chunk in generate_stream_with_interrupt_and_fallback(messages, request):
-            answer_parts.append(chunk)
-            # token 包装成 SSE 事件：generate_stream 内部 yield 的是裸文本，
-            # 前端 useSSE 期望 `event: token`，data 为 {text} 对象（兼容纯字符串）
-            yield f"event: token\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+        with trace_span("generate:llm", stream=True, messages=len(messages)) as stage:
+            async for chunk in generate_stream_with_interrupt_and_fallback(messages, request):
+                answer_parts.append(chunk)
+                # token 包装成 SSE 事件：generate_stream 内部 yield 的是裸文本，
+                # 前端 useSSE 期望 `event: token`，data 为 {text} 对象（兼容纯字符串）
+                yield f"event: token\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
+            stage["answer_chars"] = len("".join(answer_parts))
 
         yield f"event: done\ndata: {{}}\n\n"
     finally:

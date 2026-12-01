@@ -67,3 +67,22 @@ def test_rate_limit_key_falls_back_to_ip_for_anonymous():
     from app.main import _rate_limit_key
     key = _rate_limit_key(_mk_request())
     assert key.startswith("ip:")
+
+
+# ---------- trace_id 贯穿 ----------
+def test_trace_id_is_echoed_in_header():
+    """请求头带 trace_id 时原样回写；不带时服务端生成一个。"""
+    response = client.get("/api/health", headers={"X-Trace-Id": "trace-test"})
+    assert response.headers["X-Trace-Id"] == "trace-test"
+
+    generated = client.get("/api/health")
+    assert generated.headers.get("X-Trace-Id")
+
+
+def test_invalid_trace_id_is_replaced():
+    """超长/非法 trace id 不落库、不回写，换成服务端生成的。"""
+    bad = "x" * 80
+    response = client.get("/api/health", headers={"X-Trace-Id": bad})
+
+    assert response.headers["X-Trace-Id"] != bad
+    assert len(response.headers["X-Trace-Id"]) == 16

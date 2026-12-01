@@ -71,6 +71,21 @@ CREATE INDEX IF NOT EXISTS idx_messages_session
     ON messages (user_id, session_id, id);
 """
 
+# 会话摘要：超上下文预算后，把最老的对话压成一段事实，供后续轮次使用。
+#
+# `up_to_id` 是**摘要覆盖到哪条消息**的锚点（messages.id）。不用「第几条」：
+# 存储层的裁剪会删最老的消息，序号会整体漂移，id 不会。
+_SUMMARY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversation_summaries (
+    user_id    TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    up_to_id   INTEGER NOT NULL,
+    summary    TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, session_id)
+);
+"""
+
 
 def _now() -> str:
     """当前 UTC 时间的 ISO 字符串"""
@@ -85,6 +100,7 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(SESSION_DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
+    conn.executescript(_SUMMARY_SCHEMA)
     _migrate_references(conn)
     return conn
 
@@ -132,6 +148,84 @@ def get_history(user_id: str, session_id: str) -> list[ChatHistoryEntry]:
             for r in rows
             if (r["content"] or "").strip()
         ]
+    finally:
+        conn.close()
+
+
+def get_context_messages(
+    user_id: str, session_id: str
+) -> list[dict]:
+    """取给上下文预算用的历史：带 id，最多整个存储窗口。
+
+    和 `get_history` 的区别：
+
+    - `get_history` 是**固定 16 条的窗口**，给改写/意图/缓存判断用，行为不变；
+    - 这里返回最多 `MAX_STORED_MESSAGES` 条，交给 `history_budget` 按 token
+      预算挑选，超出的部分压成摘要。
+
+    带 `id` 是为了让摘要边界锚定在具体消息上，而不是「第几条」。
+    """
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, role, content FROM (
+                SELECT id, role, content
+                FROM messages
+                WHERE user_id = ? AND session_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+            )
+            ORDER BY id ASC
+            """,
+            (user_id, session_id, MAX_STORED_MESSAGES),
+        ).fetchall()
+        return [
+            {"id": r["id"], "role": r["role"], "content": r["content"]}
+            for r in rows
+            if (r["content"] or "").strip()
+        ]
+    finally:
+        conn.close()
+
+
+def get_summary(user_id: str, session_id: str) -> tuple[int, str]:
+    """读会话摘要，返回 `(覆盖到的消息 id, 摘要)`；没有则 `(0, "")`。"""
+    conn = _connect()
+    try:
+        row = conn.execute(
+            """
+            SELECT up_to_id, summary FROM conversation_summaries
+            WHERE user_id = ? AND session_id = ?
+            """,
+            (user_id, session_id),
+        ).fetchone()
+        if row is None:
+            return 0, ""
+        return int(row["up_to_id"]), row["summary"]
+    finally:
+        conn.close()
+
+
+def save_summary(user_id: str, session_id: str, up_to_id: int, summary: str) -> None:
+    """写入（覆盖）会话摘要。空摘要不落库，避免把原有摘要清空。"""
+    if not (summary or "").strip():
+        logger.warning("[会话] 摘要为空，跳过落库 session=%s", session_id)
+        return
+    conn = _connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO conversation_summaries (user_id, session_id, up_to_id, summary, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, session_id) DO UPDATE SET
+                up_to_id = excluded.up_to_id,
+                summary = excluded.summary,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, session_id, up_to_id, summary, _now()),
+        )
+        conn.commit()
     finally:
         conn.close()
 

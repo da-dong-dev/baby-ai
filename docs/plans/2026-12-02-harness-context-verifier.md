@@ -145,3 +145,62 @@ GET /api/traces/{trace_id}
 | 4 | 审查 Agent | 1.5 天 |
 
 每天留 1 小时练项目讲法；分支验证通过后再合并 `main`。
+
+---
+
+## 实施记录（2026-12-02）
+
+### 已完成：上下文预算 + 摘要
+
+| 文件 | 变化 |
+|---|---|
+| `app/services/pipeline/history_budget.py` | 新增。token 估算、`plan_history()`、`fit_messages()`、`summarize()` |
+| `app/services/pipeline/session.py` | 新增 `get_context_messages()`（带 id）、`get_summary()` / `save_summary()`、摘要表 |
+| `app/services/chat_service.py` | `_prepare_context()` 接在取历史之后；`_build_messages()` 支持摘要段 |
+| `tests/test_history_budget.py` | 10 条：估算、预算裁剪、摘要触发阈值、失败冷却 |
+| `tests/test_context_budget_integration.py` | 5 条：摘要成功/失败、已有摘要复用、客户端历史回退 |
+
+预算按方案里的 8000 总预算拆分（系统 1200 / 证据 2000 / 输出 800 / 摘要 600），
+历史可用 3400。超出的旧消息攒够 4 条或 200 token 才调一次摘要，避免每轮都花钱。
+
+**和方案的三处差异**：
+
+1. **客户端历史没有消息 id**：服务端有历史时以服务端为准（它本来就存了同一批消息）；
+   服务端为空时才回退客户端历史，并只做预算截断，不生成摘要 —— 没有 id 就没有稳定的摘要边界。
+2. **摘要失败冷却 60 秒**：否则上游持续故障时，每一轮都会等满 3s 超时。
+   冷却期内直接沿用旧摘要，不再发请求。
+3. **单片摘要上限 12 条**：积压 80 条时一次发 2.4 万字符，3s 超时不可能成功。
+   只摘最老一批，`cover_id` 推进到这一批的最大 id，剩下的下一轮继续。
+
+**复审后补的失败路径**：
+
+- `save_summary` 失败只降级成本轮内存摘要，不再让整轮请求 500；
+- span 改用 `trace_span` 上下文管理器，阶段抛异常（含流式取消的 `GeneratorExit`）也落一条 `ok=false` + 异常类型；
+- 补 `query:rewrite` 埋点，否则「慢在哪」缺了最容易慢的一环；
+- `X-Trace-Id` 按 `^[A-Za-z0-9_-]{8,64}$` 校验，非法值换成服务端生成；
+- `tests/conftest.py` 全局把会话库和 trace 库指到临时文件，接口测试不再写脏演示库。
+
+### 已完成：trace_span 埋点
+
+| 文件 | 变化 |
+|---|---|
+| `app/core/tracer.py` | 新增。`trace_span` 表、`record_span()`、`trace_span()` 上下文管理器 |
+| `app/main.py` | 新增 trace 中间件：透传/生成 `X-Trace-Id`，响应头回写 |
+| `app/services/chat_service.py` | 埋点：`intent:classify`、`retrieval:hybrid`、`rerank:bge`、`retrieval:file`、`generate:llm`、`context:budget`、`context:summarize` |
+| `tests/test_tracer.py` | 5 条：落库、无 trace_id 跳过、上下文管理器、写失败不影响主流程 |
+| `tests/test_api.py` | 1 条：`X-Trace-Id` 回写 |
+
+span 写失败只记日志；attrs 只放阶段结果（意图、命中数、tier、token 数），
+不放用户问题原文。
+
+### 验证
+
+- `152 passed`（原 116 条 + 新增 36 条）；
+- 单条 span 写入是毫秒级 SQLite insert，检索仍在 threadpool 里跑；
+- 线程池内 `trace_id_var` 可透传（有专门用例）；
+- 测试跑完后真实 `data/sessions.db` 的 span 行数不变（= 0 新增）。
+
+### 待做
+
+- trace 查询接口 + 隐藏页（第 5 项，0.5 天）；
+- 审查 Agent（第 4 项，1.5 天）。

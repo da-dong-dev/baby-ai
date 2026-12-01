@@ -1,3 +1,4 @@
+import re
 import subprocess
 import threading
 from contextlib import asynccontextmanager
@@ -21,10 +22,15 @@ from app.api.growth import router as growth_router
 from app.api.play import router as play_router
 from app.api.sessions import router as sessions_router
 from app.core.cost_tracker import cost_tracker
+from app.core.tracer import new_trace_id, trace_id_var
 from app.utils.logger import logger
 
 
 mcp_client = None
+
+# trace_id 会写进日志、响应头和数据库：只接受短且安全的字符集。
+# 不校验的话，超长 id 会灌进 SQLite，带换行的值在写响应头时直接抛异常。
+_TRACE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 app = FastAPI()
 
@@ -154,6 +160,24 @@ async def budget_guard(request: Request, call_next):
             },
         )
     return await call_next(request)
+
+
+@app.middleware("http")
+async def trace_middleware(request: Request, call_next):
+    """每次请求一个 trace_id：透传 `X-Trace-Id`，没有就生成，响应头回写。
+
+    写在 budget_guard 之后注册，是中间件栈的最外层 —— 即使预算守卫提前
+    返回 429，响应头里也能拿到 trace_id。
+    """
+    incoming = request.headers.get("X-Trace-Id") or ""
+    tid = incoming if _TRACE_ID_RE.match(incoming) else new_trace_id()
+    token = trace_id_var.set(tid)
+    try:
+        response = await call_next(request)
+        response.headers["X-Trace-Id"] = tid
+        return response
+    finally:
+        trace_id_var.reset(token)
 
 start_time = Datetime.now()
 
