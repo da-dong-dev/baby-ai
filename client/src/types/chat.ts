@@ -18,6 +18,17 @@
  *              for inline display. File context (when the user uploads a
  *              document) is tracked via `fileId` / `fileName`.
  */
+/**
+ * 答案审查给的补充说明 / 安全提示。
+ *
+ * 流式回答已经发给用户、无法撤回，后端在生成结束后追加一条 correction 事件；
+ * 前端单独渲染成块，不覆盖正文。
+ */
+export interface Correction {
+  text: string;
+  kind: 'supplement' | 'refusal';
+}
+
 export interface Message {
   /** Unique identifier for this message (client-generated UUID). */
   id: string;
@@ -34,6 +45,9 @@ export interface Message {
    * the full response has been received.
    */
   references?: Reference[];
+
+  /** 审查 Agent 追加的补充说明/安全提示（仅流式路径会有）。 */
+  correction?: Correction;
 
   /**
    * Whether the assistant response is still being streamed from the server.

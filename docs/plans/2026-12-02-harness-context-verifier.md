@@ -224,6 +224,29 @@ span 写失败只记日志；attrs 只放阶段结果（意图、命中数、tie
 还需 `client/.env` 加 `VITE_ENABLE_TRACE_VIEW=true` 后重新 build）。发一轮对话，
 从响应头拿 `X-Trace-Id`，访问 `/#/debug/trace?trace_id=<id>`。排查完记得关掉。
 
+### 已完成：审查 Agent（代码层）
+
+| 文件 | 变化 |
+|---|---|
+| `app/services/agents/verifier.py` | 新增。`check()` JSON 归因校验、`revise()` 完整重写、`supplement()` 流式补充、`should_verify()` 触发策略 |
+| `app/services/chat_service.py` | 非流式：校验后替换/拒答，被改过的答案不进缓存；流式：生成后追加 `event: correction`；`get_rag_context` 多返回 intent |
+| `app/models/chat.py` | `ChatResponse.ungrounded` |
+| `client/src/hooks/useSSE.ts` / `useChat.ts` | 处理 `correction` 事件 |
+| `client/src/components/chat/MessageBubble.tsx` | 单独渲染「补充说明 / 安全提示」块 |
+| `tests/test_verifier.py` / `tests/test_verifier_pipeline.py` | 30 条：解析、失败放行、触发矩阵、替换/拒答、流式顺序、缓存、span |
+
+触发条件：开关打开 + 有 references +（高风险意图 / top1<0.3 / 回答>200 字）。
+条数以 unsupported 列表为准：0 条 pass，1~2 条 revise，≥3 条 refuse。
+
+**和原方案的一处差异**：流式场景的 correction 只生成「补充说明」而不是整段重写，
+避免和已经发出的正文大面积重复；非流式仍是完整重写，保证评测的 faithfulness
+看到的是修正后的答案。
+
+验证：`193 passed`；前端 `npm run build` 通过。
+`verify:grounding` span 记录 trigger/verdict/supported/unsupported/skipped。
+
 ### 待做
 
-- 审查 Agent（第 4 项，1.5 天）。
+- **V7 评测**：服务器专用实例打开 `VERIFIER_ENABLED=true`，跑 evalflow `baby-blind-v3`，
+  对比 faithfulness / correctness / 拒答率 / P50 延迟；
+- 验收线：faithfulness 上升、correctness 下降 ≤2pt、P50 延迟增加 ≤5s、人工抽检 5 条。

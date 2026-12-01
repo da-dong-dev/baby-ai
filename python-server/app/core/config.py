@@ -78,6 +78,19 @@ SESSION_DB_PATH = os.getenv("SESSION_DB_PATH", "data/sessions.db")
 # 对话里复用。**不随消息回传前端**：那等于信任客户端，按 file_id 服务端查更稳。
 UPLOAD_DB_PATH = os.getenv("UPLOAD_DB_PATH", "data/uploads.db")
 
+# ---------- 答案审查（生成 → 校验 → 修正） ----------
+# 主聊天链路默认不跑：每轮多一次 LLM 调用，公网 demo 成本/延迟不可控。
+# 评测实例、需要演示「生成-校验」闭环时再打开。
+VERIFIER_ENABLED = os.getenv("VERIFIER_ENABLED", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+VERIFIER_TIMEOUT = float(os.getenv("VERIFIER_TIMEOUT", "5"))      # 秒；超时按通过处理
+VERIFIER_LOW_SCORE = float(os.getenv("VERIFIER_LOW_SCORE", "0.3"))  # top1 低于此值触发
+VERIFIER_LONG_ANSWER_CHARS = int(os.getenv("VERIFIER_LONG_ANSWER_CHARS", "200"))
+VERIFIER_MAX_UNSUPPORTED = int(os.getenv("VERIFIER_MAX_UNSUPPORTED", "3"))
+
 # ---------- trace 查询 API ----------
 # 内部排障接口，默认关闭。打开后 `GET /api/traces/{trace_id}` 可读调用链；
 # 关闭时统一 404，避免把内部节点名、耗时暴露给公网。

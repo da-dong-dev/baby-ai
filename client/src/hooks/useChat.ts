@@ -334,6 +334,26 @@ export function useChat() {
             );
           },
 
+          // --- Answer verifier correction ---
+          // 审查 Agent 在生成结束后追加：原回答已经发出去，不能撤回，
+          // 只能作为「补充说明 / 安全提示」单独展示。
+          onCorrection: (correction: { text: string; kind?: string }) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === aiMessageId
+                  ? {
+                      ...m,
+                      correction: {
+                        text: correction.text,
+                        kind:
+                          correction.kind === 'refusal' ? 'refusal' : 'supplement',
+                      },
+                    }
+                  : m,
+              ),
+            );
+          },
+
           // --- Stream completion ---
           // Flush any remaining batched tokens, then mark the message done.
           onDone: () => {

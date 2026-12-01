@@ -316,7 +316,11 @@ async def upload_file(
 @limiter.limit(CHAT_RATE_LIMIT)
 def chat(payload: ChatRequest, request: Request, user_id: str = Depends(get_current_user_id)) -> ChatResponse:
     result = execute_rag_pipeline(payload.message, payload.session_id, payload.history, user_id, payload.file_id)
-    return ChatResponse(answer=result["answer"], references=result["references"])
+    return ChatResponse(
+        answer=result["answer"],
+        references=result["references"],
+        ungrounded=result.get("ungrounded", False),
+    )
 
 
 @app.post("/api/chat/stream")

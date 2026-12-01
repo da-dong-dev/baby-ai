@@ -35,7 +35,10 @@ from app.core.config import (
     RAG_CACHE_MAXSIZE,
     RERANK_CANDIDATES,
     RERANK_TOP_K,
+    VERIFIER_ENABLED,
 )
+from app.services.agents import verifier
+from app.services.agents.verifier import REFUSAL_TEXT
 
 # 防注入安全指令（追加到所有 System Prompt 末尾）
 DEFENSE_PROMPT = """
@@ -187,6 +190,7 @@ def get_rag_context(
         references:      带 id + text 的结构化引用列表（返回给前端展示）
         cache_key:       缓存 key（改写后的 query 规范化结果）
         can_cache_answer: 能否缓存答案（无历史上下文、且没带附件的 FAQ 场景才为 True）
+        intent:          意图标签（审查 Agent 的触发条件之一）
     """
 
     def checkpoint(stage: str) -> None:
@@ -367,7 +371,7 @@ def get_rag_context(
     messages = _build_messages(
         message, context_docs, context_history, intent_result, summary=summary
     )
-    return messages, references, cache_key, can_cache_answer
+    return messages, references, cache_key, can_cache_answer, intent_result.intent
 
 
 
@@ -384,6 +388,66 @@ def _is_cacheable(answer: str | None) -> bool:
     return bool((answer or "").strip()) and answer != FALLBACK_TEXT
 
 
+def _check_answer(question: str, answer: str, references: list, intent: str):
+    """按触发策略跑一次归因校验；跳过/失败都返回 None。
+
+    trace 无论跑没跑都记一条：排查时要能回答「这轮为什么没有校验」。
+    """
+    run, reason = verifier.should_verify(
+        enabled=VERIFIER_ENABLED,
+        intent=intent,
+        references=references,
+        answer=answer,
+    )
+    with trace_span("verify:grounding", trigger=reason) as stage:
+        if not run:
+            stage["skipped"] = True
+            return None
+        result = verifier.check(question, answer, references)
+        stage.update(
+            verdict=result.verdict,
+            verifier_ok=result.ok,
+            supported=len(result.supported),
+            unsupported=len(result.unsupported),
+        )
+        return result
+
+
+def _verified_answer(
+    question: str, answer: str, references: list, intent: str
+) -> tuple[str, bool, Optional[str]]:
+    """非流式：返回 `(最终回答, 是否改动, 改动类型)`。
+
+    ungrounded 的情况**整段替换**：保留原回答会让评测里的 faithfulness
+    仍然按原文判分，等于没修。流式场景没法撤回，只能追加（见
+    `_stream_correction`）。
+    """
+    result = _check_answer(question, answer, references, intent)
+    if result is None or not result.ok or result.verdict == "pass":
+        return answer, False, None
+    if result.verdict == "refuse":
+        return REFUSAL_TEXT, True, "refusal"
+    revised = verifier.revise(question, answer, references, result.unsupported)
+    if not revised:
+        return answer, False, None
+    return revised, True, "revise"
+
+
+def _stream_correction(
+    question: str, answer: str, references: list, intent: str
+) -> Optional[dict]:
+    """流式：生成追加的补充说明/安全提示；没有问题时返回 None。"""
+    result = _check_answer(question, answer, references, intent)
+    if result is None or not result.ok or result.verdict == "pass":
+        return None
+    if result.verdict == "refuse":
+        return {"kind": "refusal", "text": REFUSAL_TEXT}
+    text = verifier.supplement(question, answer, references, result.unsupported)
+    if not text:
+        return None
+    return {"kind": "supplement", "text": text}
+
+
 def execute_rag_pipeline(
     user_message: str,
     session_id: str,
@@ -392,21 +456,30 @@ def execute_rag_pipeline(
     file_id: Optional[str] = None,
 ) -> dict:
     """非流式 RAG 管道"""
-    messages, references, cache_key, can_cache_answer = get_rag_context(
+    messages, references, cache_key, can_cache_answer, intent = get_rag_context(
         user_message, session_id, client_history, user_id, file_id,
     )
 
     # 答案缓存：仅无历史（FAQ）时启用，命中则跳过 LLM 调用
     answer = answer_cache.get(cache_key) if can_cache_answer else None
+    ungrounded = False
     if answer is None:
         with trace_span("generate:llm", stream=False, messages=len(messages)) as stage:
             answer = call_deepseek(messages)
             stage["answer_chars"] = len(answer or "")
             stage["fallback"] = answer == FALLBACK_TEXT
-        if can_cache_answer and _is_cacheable(answer):
+
+        answer, verified, kind = _verified_answer(
+            user_message, answer, references, intent
+        )
+        ungrounded = kind == "refusal"
+
+        # 校验改过的答案不进缓存：缓存 key 只有问题文本，会把「这轮证据不足」
+        # 的修正固化给之后所有相同提问。
+        if can_cache_answer and not verified and _is_cacheable(answer):
             answer_cache.set(cache_key, answer)
         elif can_cache_answer:
-            logger.warning("[缓存] 回答为空或来自降级兜底,跳过缓存: %s", cache_key)
+            logger.warning("[缓存] 回答为空、被校验修正或来自降级兜底,跳过缓存: %s", cache_key)
     else:
         logger.info("[缓存] 答案命中: %s", cache_key)
 
@@ -420,7 +493,7 @@ def execute_rag_pipeline(
         [r.model_dump() for r in references],
     )
 
-    return {"answer": answer, "references": references}
+    return {"answer": answer, "references": references, "ungrounded": ungrounded}
 
 
 async def _watch_disconnect(
@@ -496,7 +569,7 @@ async def execute_rag_stream(
         # 会把它按住整整数十秒（实测：期间 /api/health 从 1.3ms 变成 38.2 秒，
         # 前端随后发起的提问全部排队干等）。
         try:
-            messages, references, _cache_key, _can_cache_answer = await run_in_threadpool(
+            messages, references, _cache_key, _can_cache_answer, intent = await run_in_threadpool(
                 get_rag_context,
                 user_message,
                 session_id,
@@ -523,6 +596,27 @@ async def execute_rag_stream(
                 # 前端 useSSE 期望 `event: token`，data 为 {text} 对象（兼容纯字符串）
                 yield f"event: token\ndata: {json.dumps({'text': chunk}, ensure_ascii=False)}\n\n"
             stage["answer_chars"] = len("".join(answer_parts))
+
+        # 生成结束后再校验：不占首 token 延迟；流式没法撤回，只能追加说明。
+        # 用户已点「停止」就不再多花一次 LLM 调用。
+        if not abort.is_set():
+            correction = await run_in_threadpool(
+                _stream_correction,
+                user_message,
+                "".join(answer_parts),
+                references,
+                intent,
+            )
+            if correction:
+                label = "安全提示" if correction["kind"] == "refusal" else "补充说明"
+                # 落库用合并后的文本：刷新恢复时要能看到这段补充，
+                # 前端在流式期间则单独渲染成块，避免和正文混在一起。
+                answer_parts.append(f"\n\n【{label}】\n{correction['text']}")
+                yield (
+                    "event: correction\ndata: "
+                    + json.dumps(correction, ensure_ascii=False)
+                    + "\n\n"
+                )
 
         yield f"event: done\ndata: {{}}\n\n"
     finally:

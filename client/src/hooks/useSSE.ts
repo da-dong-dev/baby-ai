@@ -66,6 +66,8 @@ interface UseSSEOptions {
   onError?: (error: { code: string; message: string }) => void;
   /** Fires when the backend reports a status transition (e.g. "thinking"). */
   onStatus?: (stage: string) => void;
+  /** Fires when the answer verifier appends a correction after streaming. */
+  onCorrection?: (correction: { text: string; kind?: string }) => void;
 }
 
 /** Maximum number of automatic reconnection attempts before surfacing a failure. */
@@ -274,6 +276,18 @@ export function useSSE() {
                 setConnectionState('idle');
                 return; // No retry on server-sent errors.
 
+              }
+              case 'correction': {
+                // 生成结束后，审查 Agent 认为原回答有结论缺证据。
+                // 已经流式输出的内容不撤回，这里只把补充说明交给 UI。
+                const d = event.data as any;
+                if (d?.text) {
+                  callbacks.onCorrection?.({
+                    text: String(d.text),
+                    kind: d.kind,
+                  });
+                }
+                break;
               }
               case 'status': {
                 // Progress/status update from the backend (e.g. "thinking",
