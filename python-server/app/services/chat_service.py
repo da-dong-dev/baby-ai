@@ -37,7 +37,13 @@ from app.core.config import (
     RERANK_TOP_K,
     VERIFIER_ENABLED,
     CHAT_TEMPERATURE,
+    MCP_TOOL_PLANNER_ENABLED,
 )
+from app.services import growth_store
+from app.services.mcp_planner.tool_gate import should_plan_tools
+from app.services.mcp_planner.tool_planner import plan_tools
+from app.services.mcp_planner.tool_executor import execute_tool
+
 from app.services.agents import verifier
 from app.services.agents.verifier import REFUSAL_TEXT
 
@@ -95,6 +101,7 @@ def _build_messages(
     intent_result: IntentResult,
     profile_text: str = "",  # 跨会话用户画像，注入 System Prompt
     summary: str = "",       # 更早对话的事实摘要（超预算时生成）
+    tool_context: str = "",  # MCP 工具结果（gate/planner/executor 之后）
 ) -> list[ChatMessage]:
     messages = []
 
@@ -104,6 +111,15 @@ def _build_messages(
         parts.append(profile_text)
     if summary:
         parts.append(f"【对话摘要（更早的内容）】\n{summary}")
+    if tool_context:
+        parts.append(
+            "【工具结果（来自用户真实数据，优先使用）】\n"
+            f"{tool_context}\n"
+            "只使用上面数据里的数字；没有的字段说不确定，不要编造。\n"
+            "不要做百分位、是否达标或诊断判断；可以说\"记录值是多少\"，"
+            "需要评估时请让家长结合儿保生长曲线。\n"
+            "数据单位以用户录入为准，不确定时先向家长确认，不要自行换算。"
+        )
     parts.append(DEFENSE_PROMPT)
     messages.append(ChatMessage(role="system", content="\n\n".join(parts)))
     # 2. 历史：可能是 ChatHistoryEntry，也可能是预算模块挑出的 dict
@@ -122,6 +138,41 @@ def _build_messages(
     messages.append(ChatMessage(role="user", content=user_content))
 
     return messages
+
+
+def _prepare_tool_context(
+    user_id: str,
+    question: str,
+    history: list,
+    intent: str,
+) -> str:
+    """gate → planner → executor；任何一步失败都返回空串（不阻断回答）。"""
+    if not MCP_TOOL_PLANNER_ENABLED:
+        return ""
+
+    try:
+        has_children = bool(growth_store.list_children(user_id))
+    except Exception as exc:
+        logger.warning("[工具] 读取成长档案失败: %s: %s", type(exc).__name__, exc)
+        has_children = False
+
+    run, reason = should_plan_tools(question, intent, has_children)
+    with trace_span("tool:gate", run=run, reason=reason):
+        if not run:
+            return ""
+
+    with trace_span("tool:plan") as stage:
+        plan = plan_tools(question, history)
+        stage["tool"] = plan.name if plan else None
+    if plan is None:
+        return ""
+
+    with trace_span(f"tool:mcp:{plan.name}") as stage:
+        result = execute_tool(plan, user_id=user_id)
+        stage.update(tool_ok=result.ok, code=result.code)
+    if not result.ok:
+        return ""
+    return f"工具：{plan.name}\n数据：{result.text}"
 
 
 def _prepare_context(
@@ -250,7 +301,12 @@ def get_rag_context(
         intent_result = route_intent(message, file_context)
         stage["intent"] = intent_result.intent
     logger.info("[意图路由] 类别: %s", intent_result.intent)
-    checkpoint("意图路由")
+
+    # 工具是增强项：命中才调，失败/超时都不阻断回答
+    tool_context = _prepare_tool_context(
+        user_id, message, history, intent_result.intent
+    )
+    checkpoint("工具调用")
 
     # 缓存 key：改写后的 query 规范化（改写已把代词还原成完整问法）
     cache_key = _cache_key(message)
@@ -374,7 +430,12 @@ def get_rag_context(
 
     # 5. 拼 messages（纯字符串拼接，很快，但仍放在最后的取消点之后）
     messages = _build_messages(
-        message, context_docs, context_history, intent_result, summary=summary
+        message,
+        context_docs,
+        context_history,
+        intent_result,
+        summary=summary,
+        tool_context=tool_context,
     )
     return messages, references, cache_key, can_cache_answer, intent_result.intent
 

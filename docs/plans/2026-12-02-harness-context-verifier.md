@@ -301,3 +301,42 @@ baby 是推理模型（`deepseek-v4-flash`），思维链和正文共用 `max_to
 4. 基线也要用同一份 `CHAT_TEMPERATURE=0` 重跑，否则两次仍是随机采样对比。
 
 在满足这些条件之前，**不要用上一组「faithfulness −0.02」下结论**。
+
+
+---
+
+## V7 最终结果（2026-12-03）：两轮均未通过，停止迭代
+
+### 第二轮（修复后，真正执行校验）
+
+基线 run 28（`VERIFIER_ENABLED=false`、`CHAT_TEMPERATURE=0`）：
+
+| 指标 | 基线 28 | 对照 | 变化 |
+|---|---|---|---|
+| faithfulness | 0.2567 | 0.2600 | +0.003 |
+| answer_correctness | 0.9875 | 0.8500 | **−0.1375** |
+| answer_relevance | 0.9625 | 0.8400 | **−0.1225** |
+| rejection | 1.0 | 1.0 | 0 |
+
+校验执行情况：25 条 span，`verifier_ok=15`；其中 `pass 7`、`revise 5`、`refuse 3`、
+`no_references 10`。**只改了 8 条，correctness 就掉 13.75pt。**
+
+### 结论
+
+- 不是“拒答太多”：verdict 已按条数决定，refuse 从 5 降到 3；
+- 是“只要重写就伤正确性”：5 条 revise 也贡献了明显跌幅；
+- faithfulness 基本不动（+0.003），收益不足以抵消损失；
+- **停止迭代，`VERIFIER_ENABLED` 默认关闭。**
+
+### 保留价值
+
+这是一个完整的负结果实验，面试可讲：
+
+> 设计了生成-校验闭环，用同一评测集做两轮 A/B：第一轮发现推理模型预算导致校验静默失效；
+> 修复后第二轮显示整段重写会把 correctness 拉低 13pt、faithfulness 不动，所以默认关闭。
+> 结论是当前证据质量和流式约束下，后置校验不划算。
+
+### 多 Agent 叙事转去哪里
+
+不在 baby 主链路硬加 Supervisor/校验 Agent；改到 EvalFlow 的失败归因
+（Planner → Investigator → Writer，只读、可演示、不影响线上回答）。

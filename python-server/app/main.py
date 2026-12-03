@@ -16,7 +16,8 @@ from app.core.auth import API_KEYS, visitor_user_id, get_current_user_id
 from app.core.config import CHAT_RATE_LIMIT, DAILY_COST_LIMIT_YUAN
 from app.models.chat import ChatRequest, ChatResponse
 from app.services.chat_service import execute_rag_pipeline, execute_rag_stream
-from app.services.agent import MCPClient, agent_chat, agent_chat_mcp, mutil_agent_pipeline, react_agent_chat, react_agent_with_reflection, unified_agent
+from app.services.agent import agent_chat, agent_chat_mcp, mutil_agent_pipeline, react_agent_chat, react_agent_with_reflection, unified_agent
+from app.services.agent.mcp_runtime import get_mcp_client
 from app.services.upload_service import ALLOWED_EXTENSIONS, process_upload
 from app.api.growth import router as growth_router
 from app.api.play import router as play_router
@@ -26,8 +27,6 @@ from app.core.cost_tracker import cost_tracker
 from app.core.tracer import new_trace_id, trace_id_var
 from app.utils.logger import logger
 
-
-mcp_client = None
 
 # trace_id 会写进日志、响应头和数据库：只接受短且安全的字符集。
 # 不校验的话，超长 id 会灌进 SQLite，带换行的值在写响应头时直接抛异常。
@@ -259,6 +258,8 @@ def meta():
         RERANKER_URL,
         VERIFIER_ENABLED,
         VERIFIER_MODEL,
+        MCP_TOOL_PLANNER_ENABLED,
+        TOOL_PLANNER_MODEL,
     )
 
     try:
@@ -277,6 +278,8 @@ def meta():
         # 评测快照必须能证明「这次到底开没开校验」，否则 A/B 只能靠记忆。
         "verifier_enabled": VERIFIER_ENABLED,
         "verifier_model": VERIFIER_MODEL,
+        "mcp_tool_planner_enabled": MCP_TOOL_PLANNER_ENABLED,
+        "tool_planner_model": TOOL_PLANNER_MODEL,
         "collections": collections,
         "collections_error": collections_error,
     }
@@ -367,21 +370,9 @@ def reflect_chat(request: ChatRequest):
     return {"answer": answer}
 
 
-import threading
-_lock = threading.Lock()
-
 @app.post("/api/agent/mcp")
 async def mcp_agent_chat(request: ChatRequest):
-    global mcp_client
-    if mcp_client is None:
-        with _lock:
-            # 双重检查：拿到锁后再确认一次，防止两个请求同时抢到 None
-            if mcp_client is None:
-                mcp_client = MCPClient()
-                import os
-                script = os.path.abspath("../mcp-server/weather_server.py")
-                mcp_client.connect_sync(script)
-    answer = await agent_chat_mcp(request.message, mcp_client)
+    answer = await agent_chat_mcp(request.message, get_mcp_client())
     return {"answer": answer}
 
 
@@ -392,21 +383,11 @@ def multi_agent_chat(request: ChatRequest):
     return result
 
 
-import threading
-_lock = threading.Lock()
-
 @app.post("/api/agent/unified")
 async def unified_agent_chat(request: ChatRequest):
-    global mcp_client
-    if mcp_client is None:
-        with _lock:
-            # 双重检查：拿到锁后再确认一次，防止两个请求同时抢到 None
-            if mcp_client is None:
-                mcp_client = MCPClient()
-                import os
-                script = os.path.abspath("../mcp-server/weather_server.py")
-                mcp_client.connect_sync(script)
-    result = unified_agent(request.message, request.session_id, request.history, mcp_client)
+    result = unified_agent(
+        request.message, request.session_id, request.history, get_mcp_client()
+    )
     return result
 
 # 用量信息
