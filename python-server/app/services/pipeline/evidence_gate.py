@@ -29,12 +29,34 @@ SYSTEM = """你判断「资料」是否足以回答「问题」。
 {"covered": true|false, "missing": ["缺少的关键事实"], "reason": "一句话"}"""
 
 
+def _extract_json(raw: str):
+    """从模型输出里抠出 JSON 对象。
+
+    模型偶尔会裹一层 ```json 或前后加解释文字（和 `upload_classify` 同样的处理）：
+    找第一个 `{` 到最后一个 `}` 再解析。失败返回 None，由调用方 fail-open。
+    """
+    if not raw:
+        return None
+    start, end = raw.find("{"), raw.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        data = json.loads(raw[start : end + 1])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 @dataclass(frozen=True)
 class CoverageResult:
     ok: bool
     covered: bool = False
     missing: list[str] = field(default_factory=list)
     reason: str = ""
+    # 闸自身失败（超时/JSON 解析/网络）的异常类型。fail-open 之后
+    # covered 也是 False，和「真的不覆盖」混在一起；A/B 时必须能区分，
+    # 否则会把「闸没跑起来」误读成「资料不覆盖」。
+    error: str = ""
 
 
 def _evidence(references: list) -> str:
@@ -64,13 +86,15 @@ def check_coverage(question: str, references: list) -> CoverageResult:
             timeout=EVIDENCE_GATE_TIMEOUT,
         )
         raw = (response.choices[0].message.content or "").strip()
-        data = json.loads(raw)
-    except Exception:
-        # 闸失败 → 不强制引用（fail-open），保留正常回答
-        return CoverageResult(ok=False, covered=False)
+    except Exception as exc:
+        # 闸失败 → 不强制引用（fail-open），保留正常回答。
+        # 异常类型要带出去：A/B 时「超时」和「解析失败」的处理方式不同
+        # （前者该调大 EVIDENCE_GATE_TIMEOUT，后者该改 prompt/输出格式）。
+        return CoverageResult(ok=False, covered=False, error=type(exc).__name__)
 
-    if not isinstance(data, dict):
-        return CoverageResult(ok=False, covered=False)
+    data = _extract_json(raw)
+    if data is None:
+        return CoverageResult(ok=False, covered=False, error="NoJSON")
 
     missing = data.get("missing")
     return CoverageResult(

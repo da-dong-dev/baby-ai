@@ -260,6 +260,9 @@ def meta():
         VERIFIER_MODEL,
         MCP_TOOL_PLANNER_ENABLED,
         TOOL_PLANNER_MODEL,
+        CITATION_ENFORCEMENT_ENABLED,
+        EVIDENCE_GATE_MODEL,
+        EVIDENCE_GATE_TIMEOUT,
     )
 
     try:
@@ -280,6 +283,11 @@ def meta():
         "verifier_model": VERIFIER_MODEL,
         "mcp_tool_planner_enabled": MCP_TOOL_PLANNER_ENABLED,
         "tool_planner_model": TOOL_PLANNER_MODEL,
+        # B3 A/B：同样必须能证明「这一轮到底开没开引用强制」，
+        # 否则 run 33 和基线 run 31 的快照完全一样，差异只能靠记忆解释。
+        "citation_enforcement_enabled": CITATION_ENFORCEMENT_ENABLED,
+        "evidence_gate_model": EVIDENCE_GATE_MODEL,
+        "evidence_gate_timeout": EVIDENCE_GATE_TIMEOUT,
         "collections": collections,
         "collections_error": collections_error,
     }

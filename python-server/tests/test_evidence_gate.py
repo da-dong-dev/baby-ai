@@ -38,12 +38,27 @@ def test_gate_failure_is_fail_open(monkeypatch):
     result = evidence_gate.check_coverage("问题", REFS)
     assert result.ok is False
     assert result.covered is False
+    # 异常类型要留在结果里：否则「闸超时」和「真的不覆盖」在 trace 里长得一样
+    assert result.error == "TimeoutError"
 
 
 def test_invalid_json_is_fail_open(monkeypatch):
     _patch(monkeypatch, "not json")
     result = evidence_gate.check_coverage("问题", REFS)
     assert result.ok is False
+    assert result.error == "NoJSON"
+
+
+def test_fenced_json_is_parsed(monkeypatch):
+    """模型偶尔裹 ```json 或加一句解释，不能因此被当成「闸失败」。"""
+    _patch(
+        monkeypatch,
+        '```json\n{"covered": true, "missing": [], "reason": "有阈值"}\n```',
+    )
+    result = evidence_gate.check_coverage("38.5 度怎么办", REFS)
+    assert result.ok is True
+    assert result.covered is True
+    assert result.error == ""
 
 
 def test_no_references(monkeypatch):

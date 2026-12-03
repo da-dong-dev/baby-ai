@@ -445,10 +445,13 @@ def get_rag_context(
     if CITATION_ENFORCEMENT_ENABLED and should_enforce(references, RAG_MIN_TOP_SCORE):
         with trace_span("citation:gate") as stage:
             coverage = check_coverage(message, references)
+            # 不能写 ok=：trace_span 结束时会把阶段级 "ok" 覆盖成 True
+            # （那是「span 正常结束」的意思），闸自己的成败必须用独立字段。
             stage.update(
-                ok=coverage.ok,
+                gate_ok=coverage.ok,
                 covered=coverage.covered,
                 missing=len(coverage.missing),
+                gate_error=coverage.error,
             )
         citation_required = coverage.ok and coverage.covered
 

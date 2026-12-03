@@ -93,3 +93,11 @@ def test_meta_exposes_verifier_state():
     data = client.get("/api/meta").json()
     assert "verifier_enabled" in data
     assert "verifier_model" in data
+
+
+def test_meta_exposes_citation_state():
+    """B3 A/B 同理：快照必须能区分「开/关引用强制」，以及闸用哪个模型、多久超时。"""
+    data = client.get("/api/meta").json()
+    assert "citation_enforcement_enabled" in data
+    assert "evidence_gate_model" in data
+    assert "evidence_gate_timeout" in data

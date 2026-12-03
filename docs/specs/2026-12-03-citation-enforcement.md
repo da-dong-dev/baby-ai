@@ -48,11 +48,20 @@
 2. 语义闸（参考 MewHelp selfcheck）：LLM 读问题 + 资料，判断资料是否覆盖问题核心；
    - 覆盖 → `citation_required=true`，prompt 加引用规则；
    - 不覆盖 → **不强制引用**，按通用知识正常回答（baby 的产品选择，避免删掉正确答案）；
+   - 模型输出容错：允许 ```json 包裹或前后解释，抠第一个 `{` 到最后一个 `}` 解析
+     （与 `upload_classify` 同一策略），避免把格式问题记成「不覆盖」；
    - 闸失败/超时 → fail-open，不强制引用。
 
 trace：
-- `citation:gate`：`ok / covered / missing`；
+- `citation:gate`：`gate_ok / covered / missing / gate_error`：
+  - `gate_ok=false` 表示闸自身失败（超时/解析/网络），fail-open 后
+    `covered` 同样是 false，必须靠 `gate_error` 区分「闸没跑起来」和「资料不覆盖」；
+  - 不用 `ok` 字段：`trace_span` 结束时会把阶段级 `ok` 覆盖成 `True`
+    （表示 span 正常结束），语义冲突；
 - `citation:check`：`valid / regenerated / refused / not_covered / disabled`。
+
+`GET /api/meta` 暴露 `citation_enforcement_enabled / evidence_gate_model /
+evidence_gate_timeout`，让 evalflow 的 run 快照能证明这一轮是否开启引用强制。
 
 ### 3.1 为什么不像 MewHelp 那样不覆盖就拒答
 

@@ -81,7 +81,7 @@ SESSION_DB_PATH = os.getenv("SESSION_DB_PATH", "data/sessions.db")
 UPLOAD_DB_PATH = os.getenv("UPLOAD_DB_PATH", "data/uploads.db")
 
 # ---------- 引用强制（B3） ----------
-# 默认开启；A/B 或回退时可设为 false。
+# 默认关闭：A/B 通过前生产不开；评测实例用 true 验证。
 CITATION_ENFORCEMENT_ENABLED = os.getenv("CITATION_ENFORCEMENT_ENABLED", "false").strip().lower() in (
     "1",
     "true",

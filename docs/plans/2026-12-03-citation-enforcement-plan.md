@@ -29,9 +29,15 @@
 - [x] 覆盖 → 强制引用；不覆盖 → 按通用知识回答；
 - [x] 超时/解析失败 fail-open（不强制引用）；
 - [x] 配置 `EVIDENCE_GATE_MODEL=deepseek-chat`、`EVIDENCE_GATE_TIMEOUT=3`；
-- [x] trace `citation:gate`：ok / covered / missing。
+- [x] trace `citation:gate`：gate_ok / covered / missing / gate_error；
+- [x] `GET /api/meta` 暴露 `citation_enforcement_enabled / evidence_gate_model /
+      evidence_gate_timeout`，供 evalflow 快照记录。
 
 **测试**：`tests/test_evidence_gate.py`
+
+- 覆盖/不覆盖/超时 fail-open/无资料；
+- 非 JSON → `error=NoJSON`；```json 包裹或前后夹解释仍能解析；
+- 超时 → `error=TimeoutError`（用于区分「闸没跑起来」和「资料不覆盖」）。
 
 ## Task 2：Prompt 支持编号证据
 
