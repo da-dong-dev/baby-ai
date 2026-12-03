@@ -74,13 +74,14 @@ verdict 规则：
 - unsupported 1~2 条 -> revise
 - unsupported >= 3 条，或关键安全结论（剂量/禁忌/急救）无证据或与证据矛盾 -> refuse"""
 
-REVISE_SYSTEM = """你是儿科回答编辑。根据证据重写这条回答。
+REVISE_SYSTEM = """你是儿科回答编辑。在原回答基础上做**最小修改**。
 
 要求：
-1. 删除或改写所有证据不支持的结论；
-2. 不得新增证据之外的具体剂量、阈值、月龄、禁忌；
-3. 保留原有结构、就医提示和语气；
-4. 直接输出完整回答，不要解释改了什么，不要说「根据证据」之类的元话。"""
+1. 只删除或改写「证据不足的结论」里列出的具体结论；
+2. 其他内容——结构、通用护理建议、就医提醒、语气——**原样保留**；
+3. 不要把回答压缩成简短结论，不要删掉有依据的内容；
+4. 不得新增证据之外的具体剂量、阈值、月龄、禁忌；
+5. 直接输出完整回答，不要解释改了什么，不要说「根据证据」之类的元话。"""
 
 SUPPLEMENT_SYSTEM = """你是儿科回答编辑。原回答已经发给用户了，无法撤回。
 
@@ -168,14 +169,14 @@ def _as_list(value: Any) -> list[str]:
 def _normalize(data: dict) -> tuple[list[str], list[str], str]:
     supported = _as_list(data.get("supported"))
     unsupported = _as_list(data.get("unsupported"))
-    verdict = str(data.get("verdict") or "").strip().lower()
-    # 条数以列表为准：模型可能嘴上说 pass/revise，却列出好几条 unsupported。
-    # 「大量缺证据」一律升级为拒答，这是安全底线，不交给模型自由裁量。
+    # verdict 由 unsupported 条数决定，**不信模型自由裁量**：
+    # 实测模型会把 1~2 条证据缺失也判 refuse，导致整段回答被替换成拒答，
+    # 正确性直接崩掉。安全底线用条数卡，不用模型的一句话。
     if not unsupported:
         verdict = "pass"
     elif len(unsupported) >= VERIFIER_MAX_UNSUPPORTED:
         verdict = "refuse"
-    elif verdict not in {"revise", "refuse"}:
+    else:
         verdict = "revise"
     return supported, unsupported, verdict
 

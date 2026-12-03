@@ -202,3 +202,13 @@ def test_check_empty_content_reports_finish_reason(monkeypatch):
 def test_verifier_token_budget_is_large_enough_for_reasoning():
     # 低于 4096 时推理模型的思维链会把 content 吃空（见 reasoning-model-budget.md）
     assert verifier.VERIFIER_MAX_TOKENS >= 4096
+
+
+def test_model_refuse_does_not_override_small_unsupported_count(monkeypatch):
+    """模型把 2 条证据缺失判 refuse，也不能整段拒答；按条数应为 revise。"""
+    _patch_llm(
+        monkeypatch,
+        '{"supported": [], "unsupported": ["剂量", "频次"], "verdict": "refuse"}',
+    )
+
+    assert verifier.check("问题", "回答", REFS).verdict == "revise"
