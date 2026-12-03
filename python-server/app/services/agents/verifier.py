@@ -30,10 +30,12 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from app.core.config import (
-    DEEPSEEK_MODEL,
     VERIFIER_LONG_ANSWER_CHARS,
     VERIFIER_LOW_SCORE,
     VERIFIER_MAX_UNSUPPORTED,
+    VERIFIER_MAX_TOKENS,
+    VERIFIER_MODEL,
+    VERIFIER_SUPPLEMENT_MAX_TOKENS,
     VERIFIER_TIMEOUT,
 )
 from app.utils.logger import logger
@@ -51,13 +53,18 @@ REFUSAL_TEXT = (
     "建议先咨询儿科医生或线下就诊，不要仅凭本条回答处理。"
 )
 
-VERIFY_SYSTEM = """你是回答质检员。只检查「回答」里的事实性结论是否有「证据」支持。
+VERIFY_SYSTEM = """你是回答质检员。只检查「回答」里的事实性、安全关键断言是否有「证据」支持。
 
 规则：
-1. 逐条提取回答中的事实性结论（剂量、阈值、月龄、时长、禁忌、操作步骤等）；
-2. 只判断证据是否支持该结论，**不判断医学对错，也不补充新的医学建议**；
-3. 寒暄、安抚、就医提醒不算结论，不需要判断；
-4. 只输出严格 JSON，不要 Markdown 代码块、不要解释。
+1. 只检查这几类断言：具体剂量、温度/月龄/时长阈值、禁忌、急救处置、疾病诊断结论；
+2. **不要**把通用护理建议（物理降温、补水、休息、观察精神、及时就医）当成待检查结论——
+   证据没提到它们，不等于它们没有依据；
+3. unsupported 只用于两种情况：
+   a) 证据与回答**明确矛盾**；
+   b) 回答给出了证据中**没有的具体数字/剂量/阈值/月龄/禁忌**；
+4. 只判断证据是否支持，**不判断医学对错，也不补充新的医学建议**；
+5. 寒暄、安抚、就医提醒不算结论，不需要判断；
+6. 只输出严格 JSON，不要 Markdown 代码块、不要解释。
 
 输出格式：
 {"supported": ["结论1"], "unsupported": ["结论2"], "verdict": "pass|revise|refuse"}
@@ -65,7 +72,7 @@ VERIFY_SYSTEM = """你是回答质检员。只检查「回答」里的事实性�
 verdict 规则：
 - unsupported 为空 -> pass
 - unsupported 1~2 条 -> revise
-- unsupported >= 3 条，或关键安全结论（剂量/禁忌/急救）无证据 -> refuse"""
+- unsupported >= 3 条，或关键安全结论（剂量/禁忌/急救）无证据或与证据矛盾 -> refuse"""
 
 REVISE_SYSTEM = """你是儿科回答编辑。根据证据重写这条回答。
 
@@ -90,6 +97,7 @@ class VerifierResult:
     supported: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     raw: str = ""
+    finish_reason: str | None = None
 
 
 def _reference_text(reference: Any) -> str:
@@ -190,24 +198,39 @@ def check(question: str, answer: str, references: list) -> VerifierResult:
         from app.services.llm import create_completion
 
         response = create_completion(
-            model=DEEPSEEK_MODEL,
+            model=VERIFIER_MODEL,
             messages=[
                 {"role": "system", "content": VERIFY_SYSTEM},
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
-            max_tokens=500,
+            max_tokens=VERIFIER_MAX_TOKENS,
             timeout=VERIFIER_TIMEOUT,
         )
         raw = (response.choices[0].message.content or "").strip()
+        finish_reason = response.choices[0].finish_reason
     except Exception as exc:
         logger.warning("[审查] 校验调用失败，按通过处理: %s: %s", type(exc).__name__, exc)
         return VerifierResult(ok=False, raw="")
 
+    if not raw:
+        # 推理模型最常见的失败：思维链把 max_tokens 吃光，content 为空。
+        # 必须把 finish_reason 打出来，否则只会看到「按通过处理」。
+        logger.warning(
+            "[审查] check 返回空内容，按通过处理 finish_reason=%s max_tokens=%s",
+            finish_reason,
+            VERIFIER_MAX_TOKENS,
+        )
+        return VerifierResult(ok=False, raw="", finish_reason=finish_reason)
+
     data = _extract_json(raw)
     if data is None:
-        logger.warning("[审查] 输出不是合法 JSON，按通过处理: %s", raw[:80])
-        return VerifierResult(ok=False, raw=raw)
+        logger.warning(
+            "[审查] 输出不是合法 JSON，按通过处理 finish_reason=%s raw=%r",
+            finish_reason,
+            raw[:200],
+        )
+        return VerifierResult(ok=False, raw=raw, finish_reason=finish_reason)
 
     supported, unsupported, verdict = _normalize(data)
     return VerifierResult(
@@ -216,6 +239,7 @@ def check(question: str, answer: str, references: list) -> VerifierResult:
         supported=supported,
         unsupported=unsupported,
         raw=raw,
+        finish_reason=finish_reason,
     )
 
 
@@ -236,13 +260,13 @@ def revise(
         from app.services.llm import create_completion
 
         response = create_completion(
-            model=DEEPSEEK_MODEL,
+            model=VERIFIER_MODEL,
             messages=[
                 {"role": "system", "content": REVISE_SYSTEM},
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
-            max_tokens=1200,
+            max_tokens=VERIFIER_MAX_TOKENS,
             timeout=VERIFIER_TIMEOUT,
         )
         text = (response.choices[0].message.content or "").strip()
@@ -269,13 +293,13 @@ def supplement(
         from app.services.llm import create_completion
 
         response = create_completion(
-            model=DEEPSEEK_MODEL,
+            model=VERIFIER_MODEL,
             messages=[
                 {"role": "system", "content": SUPPLEMENT_SYSTEM},
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
-            max_tokens=220,
+            max_tokens=VERIFIER_SUPPLEMENT_MAX_TOKENS,
             timeout=VERIFIER_TIMEOUT,
         )
         text = (response.choices[0].message.content or "").strip()

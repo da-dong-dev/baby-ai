@@ -252,7 +252,14 @@ def meta():
     只读、不含密钥。拿不到的字段显式给 None（并附 *_error），**不用空值假装已知**——
     静默记空比不记更危险:会让人误信这次结果可与历史对比。
     """
-    from app.core.config import DEEPSEEK_MODEL, OLLAMA_MODEL, QUERY_REWRITE_ENABLED, RERANKER_URL
+    from app.core.config import (
+        DEEPSEEK_MODEL,
+        OLLAMA_MODEL,
+        QUERY_REWRITE_ENABLED,
+        RERANKER_URL,
+        VERIFIER_ENABLED,
+        VERIFIER_MODEL,
+    )
 
     try:
         collections = _collection_counts()
@@ -267,6 +274,9 @@ def meta():
         "embed_model": OLLAMA_MODEL,
         "query_rewrite": QUERY_REWRITE_ENABLED,
         "reranker_url": RERANKER_URL,
+        # 评测快照必须能证明「这次到底开没开校验」，否则 A/B 只能靠记忆。
+        "verifier_enabled": VERIFIER_ENABLED,
+        "verifier_model": VERIFIER_MODEL,
         "collections": collections,
         "collections_error": collections_error,
     }

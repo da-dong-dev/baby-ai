@@ -20,6 +20,8 @@ load_dotenv(Path(__file__).resolve().parents[3] / ".env")
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
+# 生成温度：默认 0.7 保持不变；评测实例设 0，避免两次 run 的差异被采样噪声污染。
+CHAT_TEMPERATURE = float(os.getenv("CHAT_TEMPERATURE", "0.7"))
 
 
 # 获取CHROMA相关环境变量
@@ -86,10 +88,19 @@ VERIFIER_ENABLED = os.getenv("VERIFIER_ENABLED", "false").strip().lower() in (
     "true",
     "yes",
 )
-VERIFIER_TIMEOUT = float(os.getenv("VERIFIER_TIMEOUT", "5"))      # 秒；超时按通过处理
+VERIFIER_TIMEOUT = float(os.getenv("VERIFIER_TIMEOUT", "15"))     # 秒；超时按通过处理
 VERIFIER_LOW_SCORE = float(os.getenv("VERIFIER_LOW_SCORE", "0.3"))  # top1 低于此值触发
 VERIFIER_LONG_ANSWER_CHARS = int(os.getenv("VERIFIER_LONG_ANSWER_CHARS", "200"))
 VERIFIER_MAX_UNSUPPORTED = int(os.getenv("VERIFIER_MAX_UNSUPPORTED", "3"))
+# 推理模型的思维链和正文共用 max_tokens。500 时 content 恒为空，
+# 校验会静默 fail-open（见 docs/pitfalls/reasoning-model-budget.md）。
+VERIFIER_MAX_TOKENS = int(os.getenv("VERIFIER_MAX_TOKENS", "4096"))
+# 校验单独用非推理模型：推理模型 4k 预算 + 5s 超时会互相打架。
+# 不配置时沿用主模型（此时建议把 VERIFIER_TIMEOUT 调到 20 左右）。
+VERIFIER_MODEL = os.getenv("VERIFIER_MODEL", DEEPSEEK_MODEL)
+VERIFIER_SUPPLEMENT_MAX_TOKENS = int(
+    os.getenv("VERIFIER_SUPPLEMENT_MAX_TOKENS", "2048")
+)
 
 # ---------- trace 查询 API ----------
 # 内部排障接口，默认关闭。打开后 `GET /api/traces/{trace_id}` 可读调用链；

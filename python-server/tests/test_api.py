@@ -86,3 +86,10 @@ def test_invalid_trace_id_is_replaced():
 
     assert response.headers["X-Trace-Id"] != bad
     assert len(response.headers["X-Trace-Id"]) == 16
+
+
+def test_meta_exposes_verifier_state():
+    """evalflow 的 run 快照要能证明这次是否开了校验。"""
+    data = client.get("/api/meta").json()
+    assert "verifier_enabled" in data
+    assert "verifier_model" in data

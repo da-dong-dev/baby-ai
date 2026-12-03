@@ -250,3 +250,54 @@ span 写失败只记日志；attrs 只放阶段结果（意图、命中数、tie
 - **V7 评测**：服务器专用实例打开 `VERIFIER_ENABLED=true`，跑 evalflow `baby-blind-v3`，
   对比 faithfulness / correctness / 拒答率 / P50 延迟；
 - 验收线：faithfulness 上升、correctness 下降 ≤2pt、P50 延迟增加 ≤5s、人工抽检 5 条。
+
+
+---
+
+## V7 复核（2026-12-03）：第一次结论作废
+
+### 发生了什么
+
+跑完基线 27 / 对照 26 后，diff 显示 25/25 条回答都变了，但查 `trace_span` 发现：
+
+```json
+{"trigger":"intent","verdict":"pass","verifier_ok":false,"supported":0,"unsupported":0}
+```
+
+**`verifier_ok=false` 表示每次 `check()` 都失败并 fail-open**——verifier 根本没有产出
+verdict，更没有重写答案。25/25 的差异来自 baby 生成默认 `temperature=0.7` 的随机采样，
+不是校验效果。
+
+### 根因
+
+baby 是推理模型（`deepseek-v4-flash`），思维链和正文共用 `max_tokens`。verifier 的
+`check` 只给了 500、`revise` 给了 1200，思维链把预算吃光后 `content` 为空，
+`_extract_json` 失败 → `ok=False` → 按通过处理。和
+[`docs/pitfalls/reasoning-model-budget.md`](../pitfalls/reasoning-model-budget.md) 是同一个坑。
+
+### 已修
+
+| 项 | 改动 |
+|---|---|
+| token 预算 | `check/revise` 500/1200 → 4096；supplement 220 → 2048 |
+| 失败可见 | 空内容/非法 JSON 打印 `finish_reason` 和 raw 前 200 字 |
+| 校验模型 | 新增 `VERIFIER_MODEL`，可单独指定非推理模型（推荐 `deepseek-chat`） |
+| 超时 | 默认 5s → 15s；用推理模型时建议 20s+ |
+| 快照可审计 | `/api/meta` 暴露 `verifier_enabled` / `verifier_model` |
+| 评测随机性 | 新增 `CHAT_TEMPERATURE`（默认 0.7）；评测实例设 0 |
+
+### 重跑 V7 的前置条件
+
+1. 评测实例 `.env`：
+   ```
+   VERIFIER_ENABLED=true
+   VERIFIER_MODEL=deepseek-chat
+   VERIFIER_TIMEOUT=15
+   CHAT_TEMPERATURE=0
+   ```
+2. 重建 backend 后，先确认 `/api/meta` 里 `verifier_enabled=true`；
+3. 建 run 后检查 `trace_span` 里 `verify:grounding` 的 `verifier_ok` 大部分为 `true`，
+   再开始比分数；
+4. 基线也要用同一份 `CHAT_TEMPERATURE=0` 重跑，否则两次仍是随机采样对比。
+
+在满足这些条件之前，**不要用上一组「faithfulness −0.02」下结论**。

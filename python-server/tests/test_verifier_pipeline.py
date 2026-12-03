@@ -34,7 +34,7 @@ def _stub_context(monkeypatch, refs, intent="illness", cacheable=True):
             intent,
         ),
     )
-    monkeypatch.setattr(chat_service, "call_deepseek", lambda messages: "原回答")
+    monkeypatch.setattr(chat_service, "call_deepseek", lambda messages, *a, **k: "原回答")
     monkeypatch.setattr(chat_service, "add_user_message", lambda *a, **k: None)
     saved: dict = {}
     monkeypatch.setattr(
@@ -148,7 +148,7 @@ class _FakeRequest:
 def _stub_stream(monkeypatch, refs):
     saved: dict = {}
 
-    async def fake_stream(messages, request):
+    async def fake_stream(messages, request, options=None):
         yield "流式回答"
 
     async def no_watch(request, abort, interval=0.25):
@@ -301,3 +301,23 @@ def test_skipped_verifier_still_writes_span(monkeypatch, refs):
     attrs = _spans("verify:grounding")[0]
     assert attrs["trigger"] == "disabled"
     assert attrs["skipped"] is True
+
+
+def test_generation_uses_configured_temperature(monkeypatch, refs):
+    _stub_context(monkeypatch, refs)
+    seen: dict = {}
+
+    def fake_deepseek(messages, options):
+        seen["temperature"] = options.temperature
+        return "原回答"
+
+    monkeypatch.setattr(chat_service, "call_deepseek", fake_deepseek)
+    monkeypatch.setattr(
+        chat_service.verifier,
+        "check",
+        lambda q, a, r: VerifierResult(ok=True, verdict="pass"),
+    )
+
+    chat_service.execute_rag_pipeline("问题", "s1", [], "u1")
+
+    assert seen["temperature"] == chat_service.CHAT_TEMPERATURE

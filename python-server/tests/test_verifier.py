@@ -6,20 +6,30 @@ import pytest
 from app.services.agents import verifier
 
 
-def _completion(content: str):
+def _completion(content: str, finish_reason: str = "stop"):
     return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=content),
+                finish_reason=finish_reason,
+            )
+        ]
     )
 
 
-def _patch_llm(monkeypatch, content: str | None = None, error: Exception | None = None):
+def _patch_llm(
+    monkeypatch,
+    content: str | None = None,
+    error: Exception | None = None,
+    finish_reason: str = "stop",
+):
     seen: dict = {}
 
     def fake(**kwargs):
         seen["kwargs"] = kwargs
         if error:
             raise error
-        return _completion(content or "")
+        return _completion(content or "", finish_reason)
 
     monkeypatch.setattr("app.services.llm.create_completion", fake)
     return seen
@@ -176,3 +186,19 @@ def test_supplement_empty_returns_none(monkeypatch):
     _patch_llm(monkeypatch, "   ")
 
     assert verifier.supplement("问题", "回答", REFS, ["x"]) is None
+
+
+def test_check_empty_content_reports_finish_reason(monkeypatch):
+    """推理模型把预算吃光时 content 为空；必须能看出是 length，而不是静默通过。"""
+    seen = _patch_llm(monkeypatch, "", finish_reason="length")
+
+    result = verifier.check("问题", "回答", REFS)
+
+    assert result.ok is False
+    assert result.finish_reason == "length"
+    assert seen["kwargs"]["max_tokens"] == verifier.VERIFIER_MAX_TOKENS
+
+
+def test_verifier_token_budget_is_large_enough_for_reasoning():
+    # 低于 4096 时推理模型的思维链会把 content 吃空（见 reasoning-model-budget.md）
+    assert verifier.VERIFIER_MAX_TOKENS >= 4096

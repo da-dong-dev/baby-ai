@@ -6,7 +6,7 @@ from typing import Callable, Optional
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
-from app.models.chat import ChatHistoryEntry, ChatMessage, Reference
+from app.models.chat import ChatHistoryEntry, ChatMessage, ChatOptions, Reference
 
 from app.services.rag.retriever import hybrid_search_rrf, search_by_file
 from app.services.prompt import buildPromptTest
@@ -36,6 +36,7 @@ from app.core.config import (
     RERANK_CANDIDATES,
     RERANK_TOP_K,
     VERIFIER_ENABLED,
+    CHAT_TEMPERATURE,
 )
 from app.services.agents import verifier
 from app.services.agents.verifier import REFUSAL_TEXT
@@ -63,6 +64,10 @@ answer_cache = TTLCache(maxsize=RAG_CACHE_MAXSIZE, ttl=RAG_CACHE_TTL)
 # 中间隔着整个量程。宁可漏拦（无关文档照旧进 prompt，模型自己能忽略），
 # 也不可误拦（把真问题的证据丢掉，在育儿/医疗场景里等于把答案降级成纯模型记忆）。
 RAG_MIN_TOP_SCORE = 0.1
+
+# 生成参数：评测实例可设 CHAT_TEMPERATURE=0，否则 baseline/treatment 的差异
+# 会混入采样噪声，分不清是功能效果还是随机波动。
+GENERATION_OPTIONS = ChatOptions(temperature=CHAT_TEMPERATURE)
 
 
 class RetrievalAborted(Exception):
@@ -465,7 +470,7 @@ def execute_rag_pipeline(
     ungrounded = False
     if answer is None:
         with trace_span("generate:llm", stream=False, messages=len(messages)) as stage:
-            answer = call_deepseek(messages)
+            answer = call_deepseek(messages, GENERATION_OPTIONS)
             stage["answer_chars"] = len(answer or "")
             stage["fallback"] = answer == FALLBACK_TEXT
 
@@ -590,7 +595,7 @@ async def execute_rag_stream(
         yield f"event: references\ndata: {refs_json}\n\n"
 
         with trace_span("generate:llm", stream=True, messages=len(messages)) as stage:
-            async for chunk in generate_stream_with_interrupt_and_fallback(messages, request):
+            async for chunk in generate_stream_with_interrupt_and_fallback(messages, request, GENERATION_OPTIONS):
                 answer_parts.append(chunk)
                 # token 包装成 SSE 事件：generate_stream 内部 yield 的是裸文本，
                 # 前端 useSSE 期望 `event: token`，data 为 {text} 对象（兼容纯字符串）
