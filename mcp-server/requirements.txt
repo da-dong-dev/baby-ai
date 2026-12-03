@@ -1,2 +1,2 @@
 fastapi
-mcp
+mcp<2

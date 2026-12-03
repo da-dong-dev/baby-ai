@@ -13,4 +13,5 @@ jieba
 rank-bm25
 pymupdf
 python-multipart
-mcp
+# MCP server 脚本用 v1 的 FastMCP；2.x 改名为 MCPServer，API 不兼容
+mcp<2
