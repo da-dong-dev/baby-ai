@@ -80,6 +80,19 @@ SESSION_DB_PATH = os.getenv("SESSION_DB_PATH", "data/sessions.db")
 # 对话里复用。**不随消息回传前端**：那等于信任客户端，按 file_id 服务端查更稳。
 UPLOAD_DB_PATH = os.getenv("UPLOAD_DB_PATH", "data/uploads.db")
 
+# ---------- MCP 主聊天工具（模型自主选择） ----------
+# 默认关闭：开启后 gate 命中的问题会多一次 tool_planner LLM 调用。
+MCP_TOOL_PLANNER_ENABLED = os.getenv("MCP_TOOL_PLANNER_ENABLED", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+# 工具决策用非推理模型：只输出 tool_call，不需要思维链，首字更快。
+TOOL_PLANNER_MODEL = os.getenv("TOOL_PLANNER_MODEL", "deepseek-chat")
+TOOL_PLANNER_TIMEOUT = float(os.getenv("TOOL_PLANNER_TIMEOUT", "8"))
+MCP_TOOL_TIMEOUT = float(os.getenv("MCP_TOOL_TIMEOUT", "5"))
+MCP_TOOL_MAX_CALLS = int(os.getenv("MCP_TOOL_MAX_CALLS", "1"))
+
 # ---------- 答案审查（生成 → 校验 → 修正） ----------
 # 主聊天链路默认不跑：每轮多一次 LLM 调用，公网 demo 成本/延迟不可控。
 # 评测实例、需要演示「生成-校验」闭环时再打开。

@@ -1,5 +1,6 @@
-from contextlib import AsyncExitStack
+import copy
 import json
+from contextlib import AsyncExitStack
 from typing import Optional
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -65,11 +66,14 @@ class MCPClient:
     # 连接：在后台线程建立 stdio 通道 → 发现工具
     # ============================================================
 
-    def connect_sync(self, server_script_path: str):
+    def connect_sync(self, server_script_path: str, env: dict[str, str] | None = None):
         """
         启动 MCP Server 子进程，建立 stdio 连接，发现工具。
 
         全部在独立线程 + 独立事件循环中完成，和 FastAPI 的事件循环隔离。
+
+        `env` 会合并进子进程环境：用于把 GROWTH_DB_PATH 这类绝对路径传给
+        MCP server（子进程 cwd 是 mcp-server/，相对路径会指错地方）。
         """
         import sys
         import os
@@ -80,11 +84,13 @@ class MCPClient:
 
         # ---- 内部：在 MCP 专用事件循环中执行的连接逻辑 ----
         async def _connect():
-            # ① 构造子进程启动参数（用当前 Python 执行天气 Server 脚本）
+            # ① 构造子进程启动参数（用当前 Python 执行 MCP Server 脚本）
+            # env 合并而不是替换：子进程仍需要 PATH / PYTHONPATH 等
+            server_env = {**os.environ, **(env or {})}
             server_params = StdioServerParameters(
                 command=sys.executable,
                 args=[os.path.abspath(server_script_path)],
-                env=None,
+                env=server_env,
                 cwd=os.path.dirname(os.path.abspath(server_script_path)),
             )
 
@@ -140,23 +146,34 @@ class MCPClient:
         OpenAI 格式（function）:
           { "type": "function", "function": { "name": "...", "parameters": {...} } }
         """
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "parameters": tool.inputSchema,
-                },
-            }
-            for tool in self.tools
-        ]
+        tools = []
+        for tool in self.tools:
+            schema = copy.deepcopy(tool.inputSchema or {})
+            props = schema.get("properties")
+            # 身份参数永远不下发给模型：主链路由 executor 注入；
+            # 通用 /api/agent/mcp 端点因此也不能调用需要身份的工具。
+            if isinstance(props, dict):
+                props.pop("user_id", None)
+            required = schema.get("required")
+            if isinstance(required, list):
+                schema["required"] = [k for k in required if k != "user_id"]
+            tools.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool.name,
+                        "description": tool.description or "",
+                        "parameters": schema,
+                    },
+                }
+            )
+        return tools
 
     # ============================================================
     # 工具调用：跨线程把请求发给 MCP 后台线程执行
     # ============================================================
 
-    def call_tool(self, tool_name: str, args: dict) -> str:
+    def call_tool(self, tool_name: str, args: dict, timeout: float = 30) -> str:
         """
         调用 MCP 工具，返回执行结果的文本。
 
@@ -173,7 +190,7 @@ class MCPClient:
             return result.content[0].text
 
         future = asyncio.run_coroutine_threadsafe(_call(), self._loop)
-        return future.result(timeout=30)
+        return future.result(timeout=timeout)
 
     # ============================================================
     # 清理
