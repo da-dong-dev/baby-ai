@@ -115,7 +115,10 @@ def _build_messages(
         parts.append(
             "【工具结果（来自用户真实数据，优先使用）】\n"
             f"{tool_context}\n"
-            "只使用上面数据里的数字；没有的字段说不确定，不要编造。"
+            "只使用上面数据里的数字；没有的字段说不确定，不要编造。\n"
+            "不要做百分位、是否达标或诊断判断；可以说\"记录值是多少\"，"
+            "需要评估时请让家长结合儿保生长曲线。\n"
+            "数据单位以用户录入为准，不确定时先向家长确认，不要自行换算。"
         )
     parts.append(DEFENSE_PROMPT)
     messages.append(ChatMessage(role="system", content="\n\n".join(parts)))
