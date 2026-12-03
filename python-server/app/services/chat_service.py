@@ -32,6 +32,7 @@ from app.services.pipeline.citation import (
     is_refusal,
     should_enforce,
 )
+from app.services.pipeline.evidence_gate import check_coverage
 from app.core.tracer import trace_span
 from app.services.rag.reranker import rerank
 from app.utils.logger import logger
@@ -439,9 +440,18 @@ def get_rag_context(
             logger.info("[文件上下文] 命中 %s 的 %d 个 chunks", file_id, len(file_docs))
 
     # 5. 拼 messages（纯字符串拼接，很快，但仍放在最后的取消点之后）
-    require_citations = CITATION_ENFORCEMENT_ENABLED and should_enforce(
-        references, RAG_MIN_TOP_SCORE
-    )
+    # 生成前语义证据闸：资料覆盖才强制引用；不覆盖就按通用知识回答
+    citation_required = False
+    if CITATION_ENFORCEMENT_ENABLED and should_enforce(references, RAG_MIN_TOP_SCORE):
+        with trace_span("citation:gate") as stage:
+            coverage = check_coverage(message, references)
+            stage.update(
+                ok=coverage.ok,
+                covered=coverage.covered,
+                missing=len(coverage.missing),
+            )
+        citation_required = coverage.ok and coverage.covered
+
     messages = _build_messages(
         message,
         context_docs,
@@ -449,9 +459,16 @@ def get_rag_context(
         intent_result,
         summary=summary,
         tool_context=tool_context,
-        require_citations=require_citations,
+        require_citations=citation_required,
     )
-    return messages, references, cache_key, can_cache_answer, intent_result.intent
+    return (
+        messages,
+        references,
+        cache_key,
+        can_cache_answer,
+        intent_result.intent,
+        citation_required,
+    )
 
 
 
@@ -533,6 +550,7 @@ def _enforce_citations(
     answer: str,
     references: list,
     messages: list[ChatMessage],
+    required: bool,
 ) -> tuple[str, bool, bool]:
     """非流式引用检查：无有效引用 → 重生成一次 → 仍无则拒答。
 
@@ -542,9 +560,9 @@ def _enforce_citations(
         with trace_span("citation:check") as stage:
             stage["result"] = "disabled"
         return answer, False, False
-    if not should_enforce(references, RAG_MIN_TOP_SCORE):
+    if not required:
         with trace_span("citation:check") as stage:
-            stage["result"] = "skipped"
+            stage["result"] = "not_covered"
         return answer, False, False
 
     n_refs = len(references)
@@ -589,7 +607,14 @@ def execute_rag_pipeline(
     file_id: Optional[str] = None,
 ) -> dict:
     """非流式 RAG 管道"""
-    messages, references, cache_key, can_cache_answer, intent = get_rag_context(
+    (
+        messages,
+        references,
+        cache_key,
+        can_cache_answer,
+        intent,
+        citation_required,
+    ) = get_rag_context(
         user_message, session_id, client_history, user_id, file_id,
     )
 
@@ -606,7 +631,7 @@ def execute_rag_pipeline(
             user_message, answer, references, intent
         )
         answer, citation_changed, citation_ungrounded = _enforce_citations(
-            user_message, answer, references, messages
+            user_message, answer, references, messages, citation_required
         )
         ungrounded = kind == "refusal" or citation_ungrounded
         verified = verified or citation_changed
@@ -706,7 +731,7 @@ async def execute_rag_stream(
         # 会把它按住整整数十秒（实测：期间 /api/health 从 1.3ms 变成 38.2 秒，
         # 前端随后发起的提问全部排队干等）。
         try:
-            messages, references, _cache_key, _can_cache_answer, intent = await run_in_threadpool(
+            messages, references, _cache_key, _can_cache_answer, intent, _citation_required = await run_in_threadpool(
                 get_rag_context,
                 user_message,
                 session_id,

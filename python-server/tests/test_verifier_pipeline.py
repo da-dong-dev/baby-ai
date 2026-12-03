@@ -32,6 +32,7 @@ def _stub_context(monkeypatch, refs, intent="illness", cacheable=True):
             "key",
             cacheable,
             intent,
+            False,
         ),
     )
     monkeypatch.setattr(chat_service, "call_deepseek", lambda messages, *a, **k: "原回答")
@@ -155,7 +156,7 @@ def _stub_stream(monkeypatch, refs):
         return
 
     monkeypatch.setattr(chat_service, "get_rag_context", lambda *a: (
-        [ChatMessage(role="user", content="问题")], refs, "key", False, "illness"
+        [ChatMessage(role="user", content="问题")], refs, "key", False, "illness", False
     ))
     monkeypatch.setattr(chat_service, "generate_stream_with_interrupt_and_fallback", fake_stream)
     monkeypatch.setattr(chat_service, "_watch_disconnect", no_watch)

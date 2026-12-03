@@ -281,7 +281,7 @@ def test_rag_gate_drops_irrelevant_retrieval(monkeypatch):
         {"id": "d2", "text": "完全无关的儿科文档B", "score": 0.0},
     ])
 
-    messages, refs, _, _, _ = get_rag_context("门控测试-无关问题", "sess-gate-a", [], "alice")
+    messages, refs, _, _, _, _ = get_rag_context("门控测试-无关问题", "sess-gate-a", [], "alice")
 
     assert refs == []
     assert "完全无关的儿科文档" not in " ".join(m.content for m in messages)
@@ -296,7 +296,7 @@ def test_rag_gate_keeps_relevant_retrieval(monkeypatch):
         {"id": "d2", "text": "退烧药使用说明", "score": 0.41},
     ])
 
-    messages, refs, _, _, _ = get_rag_context("门控测试-相关问题", "sess-gate-b", [], "alice")
+    messages, refs, _, _, _, _ = get_rag_context("门控测试-相关问题", "sess-gate-b", [], "alice")
 
     assert len(refs) == 2
     assert refs[0].score == 0.96
@@ -313,7 +313,7 @@ def test_rag_gate_handles_empty_retrieval(monkeypatch):
 
     _stub_rag(monkeypatch, [])
 
-    messages, refs, _, _, _ = get_rag_context("门控测试-空知识库", "sess-gate-c", [], "alice")
+    messages, refs, _, _, _, _ = get_rag_context("门控测试-空知识库", "sess-gate-c", [], "alice")
 
     assert refs == []
     assert messages      # prompt 仍然拼得出来
@@ -385,7 +385,7 @@ def test_off_topic_skips_retrieval(monkeypatch):
     monkeypatch.setattr(chat_service, "hybrid_search_rrf", boom)
     monkeypatch.setattr(chat_service, "rerank", boom)
 
-    messages, refs, _, _, _ = get_rag_context("元问题测试", "sess-off-1", [], "alice")
+    messages, refs, _, _, _, _ = get_rag_context("元问题测试", "sess-off-1", [], "alice")
 
     assert refs == []
     assert messages       # prompt 仍然拼得出来
@@ -470,7 +470,7 @@ def test_rag_gate_skipped_when_rerank_degraded(monkeypatch):
         tier="llm",
     )
 
-    messages, refs, _, _, _ = get_rag_context("门控测试-降级跳过", "sess-gate-d", [], "alice")
+    messages, refs, _, _, _, _ = get_rag_context("门控测试-降级跳过", "sess-gate-d", [], "alice")
 
     assert len(refs) == 1     # 没有被门控拦掉
     assert "降级路径返回的文档" in " ".join(m.content for m in messages)
@@ -530,7 +530,7 @@ def test_off_topic_still_reads_attached_file(monkeypatch):
     """
     chat_service, seen = _stub_rag_context(monkeypatch, "off_topic", "体检报告:身高 70cm,体重 8.5kg")
 
-    messages, references, _key, _cache, _intent = chat_service.get_rag_context(
+    messages, references, _key, _cache, _intent, _citation = chat_service.get_rag_context(
         "帮我看看这份文件", "sess-file-attach", [], "alice", "ca83ea3f",
     )
 
@@ -568,10 +568,10 @@ def test_answer_cache_disabled_when_file_attached(monkeypatch):
     """
     chat_service, _ = _stub_rag_context(monkeypatch, "off_topic", "体检报告:身高 70cm")
 
-    *_, can_cache_with_file, _intent = chat_service.get_rag_context(
+    *_, can_cache_with_file, _intent, _citation = chat_service.get_rag_context(
         "帮我看看这份文件", "sess-cache-with-file", [], "alice", "ca83ea3f",
     )
-    *_, can_cache_without_file, _intent = chat_service.get_rag_context(
+    *_, can_cache_without_file, _intent, _citation = chat_service.get_rag_context(
         "帮我看看这份文件", "sess-cache-no-file", [], "alice", None,
     )
 

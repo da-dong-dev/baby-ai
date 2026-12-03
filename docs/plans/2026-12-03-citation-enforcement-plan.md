@@ -21,6 +21,18 @@
 - 文件引用（score=None）不触发；
 - 弱证据（max score < 0.1）不触发。
 
+## Task 1.1：生成前语义证据闸
+
+**文件**：`app/services/pipeline/evidence_gate.py`
+
+- [x] `check_coverage(question, references)`：LLM 判断资料是否覆盖问题核心；
+- [x] 覆盖 → 强制引用；不覆盖 → 按通用知识回答；
+- [x] 超时/解析失败 fail-open（不强制引用）；
+- [x] 配置 `EVIDENCE_GATE_MODEL=deepseek-chat`、`EVIDENCE_GATE_TIMEOUT=3`；
+- [x] trace `citation:gate`：ok / covered / missing。
+
+**测试**：`tests/test_evidence_gate.py`
+
 ## Task 2：Prompt 支持编号证据
 
 **文件**：`app/services/prompt.py`、`app/services/chat_service.py`

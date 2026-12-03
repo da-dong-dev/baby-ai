@@ -87,6 +87,9 @@ CITATION_ENFORCEMENT_ENABLED = os.getenv("CITATION_ENFORCEMENT_ENABLED", "false"
     "true",
     "yes",
 )
+# 生成前语义证据闸：用非推理模型判断资料是否覆盖问题
+EVIDENCE_GATE_MODEL = os.getenv("EVIDENCE_GATE_MODEL", "deepseek-chat")
+EVIDENCE_GATE_TIMEOUT = float(os.getenv("EVIDENCE_GATE_TIMEOUT", "3"))
 
 # ---------- MCP 主聊天工具（模型自主选择） ----------
 # 默认关闭：开启后 gate 命中的问题会多一次 tool_planner LLM 调用。

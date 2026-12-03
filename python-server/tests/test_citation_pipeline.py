@@ -21,7 +21,14 @@ def _setup(monkeypatch, *, score=0.9):
     monkeypatch.setattr(
         chat_service,
         "get_rag_context",
-        lambda *a, **k: ([ChatMessage(role="user", content="问题")], refs, "key", False, "general"),
+        lambda *a, **k: (
+            [ChatMessage(role="user", content="问题")],
+            refs,
+            "key",
+            False,
+            "general",
+            score >= 0.1,
+        ),
     )
     saved: dict = {}
     monkeypatch.setattr(chat_service, "add_user_message", lambda *a, **k: None)

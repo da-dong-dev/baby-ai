@@ -39,15 +39,26 @@
 - 不改前端引用面板；
 - 不对流式已输出内容做撤回。
 
-## 3. “强证据”的判定
+## 3. “强证据 + 覆盖”的判定（两步）
 
-只在**值得要求引用**的场景启用，避免“检索到无关文档却强迫引用”：
+只在**既相关、又真的覆盖问题**时要求引用，避免“检索到无关文档却强迫引用”：
 
-- `references` 非空；
-- 有分数的引用里 `max(score) >= RAG_MIN_TOP_SCORE`（当前 0.1）；
-- 文件引用（score 为 None）不参与这个阈值；如果只有文件引用，v1 跳过。
+1. 机械闸：references 非空，有分数引用 `max(score) >= RAG_MIN_TOP_SCORE`（0.1）；
+   文件引用（score=None）不参与；只有文件引用时跳过。
+2. 语义闸（参考 MewHelp selfcheck）：LLM 读问题 + 资料，判断资料是否覆盖问题核心；
+   - 覆盖 → `citation_required=true`，prompt 加引用规则；
+   - 不覆盖 → **不强制引用**，按通用知识正常回答（baby 的产品选择，避免删掉正确答案）；
+   - 闸失败/超时 → fail-open，不强制引用。
 
-不满足 → `citation:check skipped`，行为与现在一致。
+trace：
+- `citation:gate`：`ok / covered / missing`；
+- `citation:check`：`valid / regenerated / refused / not_covered / disabled`。
+
+### 3.1 为什么不像 MewHelp 那样不覆盖就拒答
+
+MewHelp 是客服政策场景，证据不足时转人工/拒答可接受；
+baby 是育儿问答，知识库没写的通用知识（母乳储存时长、1 岁奶量等）仍然有价值。
+B3 的目标是“有证据时引用”，不是“没证据就不答”。
 
 ## 4. Prompt 变更
 
@@ -80,6 +91,13 @@ v1 只改 prompt，不做后置检查：
 
 - 理由：流式无法撤回；重生成会再等 10s+，体验差；
 - 如果后续要补，可复用 `correction` 事件追加“本回答未引用资料”，但不替换。
+
+## 6.1 语义闸配置
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `EVIDENCE_GATE_MODEL` | `deepseek-chat` | 非推理模型，避免思维链吃预算 |
+| `EVIDENCE_GATE_TIMEOUT` | 3 | 秒；失败按“不覆盖”处理（不强制引用） |
 
 ## 7. 验收
 
