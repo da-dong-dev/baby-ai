@@ -166,7 +166,7 @@ def _prepare_tool_context(
 
     with trace_span(f"tool:mcp:{plan.name}") as stage:
         result = execute_tool(plan, user_id=user_id)
-        stage.update(ok=result.ok, code=result.code)
+        stage.update(tool_ok=result.ok, code=result.code)
     if not result.ok:
         return ""
     return f"工具：{plan.name}\n数据：{result.text}"

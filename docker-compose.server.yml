@@ -57,6 +57,9 @@ services:
       - ./python-server/data:/app/data
       - ./python-server/uploads:/app/uploads
       - ./python-server/logs:/app/logs
+      # MCP server 脚本不在 backend 镜像里（build context 是 python-server），
+      # 挂载仓库的 mcp-server/ 供主聊天启动工具子进程。
+      - ./mcp-server:/app/mcp-server:ro
     depends_on:
       chroma:
         condition: service_started

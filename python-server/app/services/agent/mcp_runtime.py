@@ -13,8 +13,29 @@ from app.core.config import GROWTH_DB_PATH
 from app.services.agent.mcp_client import MCPClient
 from app.utils.logger import logger
 
-# python-server/app/services/agent/mcp_runtime.py -> 仓库根 -> mcp-server/
-MCP_SERVER_SCRIPT = Path(__file__).resolve().parents[4] / "mcp-server" / "weather_server.py"
+def _resolve_server_script() -> Path:
+    """源码运行和容器运行的最后一级目录不同，按候选路径找。
+
+    - 源码：baby-ai/python-server/app/... -> parents[4] = baby-ai
+    - 容器：/app/app/...            -> parents[3] = /app（compose 把 mcp-server 挂到这里）
+    - 也允许用 MCP_SERVER_SCRIPT 显式覆盖。
+    """
+    explicit = os.getenv("MCP_SERVER_SCRIPT")
+    if explicit:
+        return Path(explicit)
+
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[4] / "mcp-server" / "weather_server.py",
+        here.parents[3] / "mcp-server" / "weather_server.py",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return candidates[0]
+
+
+MCP_SERVER_SCRIPT = _resolve_server_script()
 
 _client: MCPClient | None = None
 _lock = threading.Lock()
