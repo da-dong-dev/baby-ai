@@ -80,6 +80,14 @@ SESSION_DB_PATH = os.getenv("SESSION_DB_PATH", "data/sessions.db")
 # 对话里复用。**不随消息回传前端**：那等于信任客户端，按 file_id 服务端查更稳。
 UPLOAD_DB_PATH = os.getenv("UPLOAD_DB_PATH", "data/uploads.db")
 
+# ---------- 引用强制（B3） ----------
+# 默认开启；A/B 或回退时可设为 false。
+CITATION_ENFORCEMENT_ENABLED = os.getenv("CITATION_ENFORCEMENT_ENABLED", "false").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 # ---------- MCP 主聊天工具（模型自主选择） ----------
 # 默认关闭：开启后 gate 命中的问题会多一次 tool_planner LLM 调用。
 MCP_TOOL_PLANNER_ENABLED = os.getenv("MCP_TOOL_PLANNER_ENABLED", "false").strip().lower() in (

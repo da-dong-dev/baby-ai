@@ -1,4 +1,5 @@
 # prompt
+from app.services.pipeline.citation import citation_instruction
 
 def buildPrompt(user_message: str, context_docs: list[str]) -> str:
     """将检索到的文档拼成一个 RAG prompt"""
@@ -14,12 +15,19 @@ def buildPrompt(user_message: str, context_docs: list[str]) -> str:
     回答："""
     return prompt
 
-def buildPromptTest(user_message: str, context_docs: list[str]) -> str:
+def buildPromptTest(
+    user_message: str,
+    context_docs: list[str],
+    require_citations: bool = False,
+) -> str:
     """将检索到的文档拼成一个 RAG prompt，综合应用 Prompt Engineering 原则"""
 
     # 拼接参考文档
     if context_docs:
-        context_str = "\n\n---\n\n".join(context_docs)
+        context_str = "\n\n---\n\n".join(
+            (f"【资料 {i + 1}】\n{doc}" if require_citations else doc)
+            for i, doc in enumerate(context_docs)
+        )
     else:
         context_str = "暂无相关参考资料"
 
@@ -70,6 +78,7 @@ def buildPromptTest(user_message: str, context_docs: list[str]) -> str:
     <用户问题>
     {user_message}
     </用户问题>
+    {citation_instruction(len(context_docs)) if require_citations and context_docs else ""}
 
     下面两个示例演示的是 A 类问题的格式与语气，**仅 A 类模仿**：
     {few_shot}

@@ -26,6 +26,12 @@ from app.services.pipeline.history_budget import (
     plan_history,
     summarize,
 )
+from app.services.pipeline.citation import (
+    CITATION_REFUSAL_TEXT,
+    has_valid_citation,
+    is_refusal,
+    should_enforce,
+)
 from app.core.tracer import trace_span
 from app.services.rag.reranker import rerank
 from app.utils.logger import logger
@@ -38,6 +44,7 @@ from app.core.config import (
     VERIFIER_ENABLED,
     CHAT_TEMPERATURE,
     MCP_TOOL_PLANNER_ENABLED,
+    CITATION_ENFORCEMENT_ENABLED,
 )
 from app.services import growth_store
 from app.services.mcp_planner.tool_gate import should_plan_tools
@@ -102,6 +109,7 @@ def _build_messages(
     profile_text: str = "",  # 跨会话用户画像，注入 System Prompt
     summary: str = "",       # 更早对话的事实摘要（超预算时生成）
     tool_context: str = "",  # MCP 工具结果（gate/planner/executor 之后）
+    require_citations: bool = False,
 ) -> list[ChatMessage]:
     messages = []
 
@@ -134,7 +142,9 @@ def _build_messages(
         messages.append(ChatMessage(role="system", content=DEFENSE_PROMPT))
 
     # 3. 最后一条 user 消息 — 用 buildPrompt 生成（RAG 上下文 + 问题）
-    user_content = buildPromptTest(user_message, context_docs)
+    user_content = buildPromptTest(
+        user_message, context_docs, require_citations=require_citations
+    )
     messages.append(ChatMessage(role="user", content=user_content))
 
     return messages
@@ -429,6 +439,9 @@ def get_rag_context(
             logger.info("[文件上下文] 命中 %s 的 %d 个 chunks", file_id, len(file_docs))
 
     # 5. 拼 messages（纯字符串拼接，很快，但仍放在最后的取消点之后）
+    require_citations = CITATION_ENFORCEMENT_ENABLED and should_enforce(
+        references, RAG_MIN_TOP_SCORE
+    )
     messages = _build_messages(
         message,
         context_docs,
@@ -436,6 +449,7 @@ def get_rag_context(
         intent_result,
         summary=summary,
         tool_context=tool_context,
+        require_citations=require_citations,
     )
     return messages, references, cache_key, can_cache_answer, intent_result.intent
 
@@ -514,6 +528,59 @@ def _stream_correction(
     return {"kind": "supplement", "text": text}
 
 
+def _enforce_citations(
+    question: str,
+    answer: str,
+    references: list,
+    messages: list[ChatMessage],
+) -> tuple[str, bool, bool]:
+    """非流式引用检查：无有效引用 → 重生成一次 → 仍无则拒答。
+
+    返回 `(最终回答, 是否改动, 是否 ungrounded)`。
+    """
+    if not CITATION_ENFORCEMENT_ENABLED:
+        with trace_span("citation:check") as stage:
+            stage["result"] = "disabled"
+        return answer, False, False
+    if not should_enforce(references, RAG_MIN_TOP_SCORE):
+        with trace_span("citation:check") as stage:
+            stage["result"] = "skipped"
+        return answer, False, False
+
+    n_refs = len(references)
+    if is_refusal(answer):
+        with trace_span("citation:check") as stage:
+            stage["result"] = "refusal_exempt"
+        return answer, False, False
+
+    if has_valid_citation(answer, n_refs):
+        with trace_span("citation:check") as stage:
+            stage["result"] = "valid"
+        return answer, False, False
+
+    with trace_span("citation:check") as stage:
+        retry_messages = messages + [
+            ChatMessage(
+                role="user",
+                content=(
+                    "上一条回答没有引用任何资料。请重新回答：每个事实性结论后面"
+                    f"必须标注来源编号 [1] 到 [{n_refs}]，只能使用资料中的数字；"
+                    "资料不足就直接说「资料不足」。"
+                ),
+            )
+        ]
+        retry = call_deepseek(retry_messages, ChatOptions(temperature=0))
+        if retry and retry != FALLBACK_TEXT and has_valid_citation(retry, n_refs):
+            stage["result"] = "regenerated"
+            return retry, True, False
+        if not retry or retry == FALLBACK_TEXT:
+            # 上游失败不是“回答无依据”，保留原回答
+            stage["result"] = "retry_failed"
+            return answer, False, False
+        stage["result"] = "refused"
+        return CITATION_REFUSAL_TEXT, True, True
+
+
 def execute_rag_pipeline(
     user_message: str,
     session_id: str,
@@ -538,9 +605,13 @@ def execute_rag_pipeline(
         answer, verified, kind = _verified_answer(
             user_message, answer, references, intent
         )
-        ungrounded = kind == "refusal"
+        answer, citation_changed, citation_ungrounded = _enforce_citations(
+            user_message, answer, references, messages
+        )
+        ungrounded = kind == "refusal" or citation_ungrounded
+        verified = verified or citation_changed
 
-        # 校验改过的答案不进缓存：缓存 key 只有问题文本，会把「这轮证据不足」
+        # 校验/引用改过的答案不进缓存：缓存 key 只有问题文本，会把「这轮证据不足」
         # 的修正固化给之后所有相同提问。
         if can_cache_answer and not verified and _is_cacheable(answer):
             answer_cache.set(cache_key, answer)

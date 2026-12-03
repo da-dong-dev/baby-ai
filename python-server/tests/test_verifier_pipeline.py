@@ -19,7 +19,7 @@ def _clean_cache():
 
 @pytest.fixture
 def refs():
-    return [Reference(id="d1", text="腋温 38.5℃ 以上可考虑退烧药", score=0.9)]
+    return [Reference(id="d1", text="腋温 38.5℃ 以上可考虑退烧药", score=0.05)]
 
 
 def _stub_context(monkeypatch, refs, intent="illness", cacheable=True):

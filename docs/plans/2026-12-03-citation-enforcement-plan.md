@@ -1,0 +1,93 @@
+# Plan：引用强制与无引用拒答（B3）
+
+> 对应 spec：`docs/specs/2026-12-03-citation-enforcement.md`
+
+## Task 1：引用工具（纯函数）
+
+**文件**：新增 `app/services/pipeline/citation.py`
+
+- [ ] `extract_citations(answer) -> set[int]`
+- [ ] `has_valid_citation(answer, n_refs) -> bool`
+- [ ] `is_refusal(answer) -> bool`：包含“资料不足/无法回答/建议就医/暂时没有查到”
+- [ ] `should_enforce(references) -> bool`：
+  - references 非空；
+  - 有分数引用 max(score) >= `RAG_MIN_TOP_SCORE`。
+- [ ] `citation_instruction(n_refs) -> str`：prompt 片段。
+
+**测试**：`tests/test_citation.py`
+
+- `[1]`、`[1][2]`、无引用、非法 `[99]`；
+- 拒答文案豁免；
+- 文件引用（score=None）不触发；
+- 弱证据（max score < 0.1）不触发。
+
+## Task 2：Prompt 支持编号证据
+
+**文件**：`app/services/prompt.py`、`app/services/chat_service.py`
+
+- [ ] `buildPromptTest(user_message, context_docs, require_citations=False)`：
+  - `True` 时证据编号为 `【资料 1】...`；
+  - 追加引用规则。
+- [ ] `get_rag_context` 调 `should_enforce(references)`，把结果传给 `_build_messages` / `buildPromptTest`。
+- [ ] 不改现有默认行为（`require_citations=False`）。
+
+**测试**
+
+- 旧 prompt 断言不回归；
+- require_citations=True 时包含 `【资料 1】` 和 `[1]` 规则。
+
+## Task 3：非流式后置检查
+
+**文件**：`app/services/chat_service.py`
+
+- [ ] `call_deepseek` 后：
+  - 若 `should_enforce` 且回答非拒答且无有效引用 → 用严格 prompt 重生成一次；
+  - 仍无有效引用 → 替换为 `REFUSAL_TEXT`，返回 `ungrounded=True`；
+- [ ] 重生成失败/空 → 保留原回答，不阻断。
+- [ ] 被替换/重生成的答案不进缓存。
+- [ ] trace `citation:check`：`valid/missing/regenerated/refused/skipped`。
+
+**测试**
+
+- 有引用 → 原回答；
+- 无引用 → 重生成；
+- 重生成仍无 → 拒答 + ungrounded；
+- 拒答文案 → 豁免；
+- 弱证据/无证据 → 跳过；
+- 缓存不污染。
+
+## Task 4：流式（v1 只改 prompt）
+
+- [ ] `get_rag_context` 对强证据传 `require_citations=True`；
+- [ ] 流式不做后置重生成/拒答；
+- [ ] trace `citation:check skipped:stream`（可选）。
+
+## Task 5：v3 A/B
+
+- [ ] 基线：当前 main（citation 关闭），跑 v3；
+- [ ] 对照：citation 开启，跑 v3；
+- [ ] 对比 faithfulness / correctness / 无引用率 / P50；
+- [ ] 达标 → 保留；不达标 → 回退为“保留回答 + 标记”或关闭。
+
+## Task 6：文档
+
+- [ ] README 功能说明（引用强制，默认开/关待定）；
+- [x] 开关 `CITATION_ENFORCEMENT_ENABLED` 默认 false；A/B 时评测实例设为 true。
+
+## 工期
+
+| Task | 工期 |
+|---|---|
+| 1 工具 | 0.25 天 |
+| 2 prompt | 0.25 天 |
+| 3 非流式 | 0.5 天 |
+| 4 流式 | 0.1 天 |
+| 5 A/B | 0.5 天 |
+| 6 文档 | 0.1 天 |
+| **合计** | **约 1.5 天** |
+
+## 待确认
+
+1. 重生成后仍无引用：拒答替换还是保留 + 标记？
+2. 流式只改 prompt 可以吗？
+3. 阈值沿用 0.1？
