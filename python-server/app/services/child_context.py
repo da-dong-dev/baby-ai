@@ -25,11 +25,15 @@ logger = logging.getLogger(__name__)
 
 _GENDER_TEXT = {"male": "男", "female": "女"}
 
-# 固定提示：数据非指令、多宝宝先确认、可能过期、不做诊断
+# 固定提示：月龄可直接用，只有记录值可能过期；多宝宝先确认；不做诊断
+_AGE_NOTE = (
+    "回答宝宝相关问题时，先结合上面的月龄。只有一个宝宝时，月龄已经算好，"
+    "不要再反问宝宝多大；有多个宝宝且问题没指明是谁时，先问清楚是哪一个。"
+)
 _NOTES = (
-    "提示：以上数据由用户自己录入，可能已经过期。涉及当前月龄、身高体重或喂养量时，"
-    "结合记录日期；不确定时先向用户确认最新情况。不要据此做百分位、达标或诊断判断；"
-    "需要生长评估时，引导用户使用「成长分析」。"
+    "提示：月龄按出生日期实时计算，可直接使用；身高、体重、睡眠、尿布是历史记录，"
+    "可能已经过期，涉及这些数值时结合记录日期，必要时向用户确认最新情况。"
+    "不要据此做百分位、达标或诊断判断；需要生长评估时，引导用户使用「成长分析」。"
 )
 
 
@@ -106,7 +110,7 @@ def format_child_context(
         gender = _GENDER_TEXT.get(child.gender, child.gender)
         birth = _parse_date(child.birthDate)
         age = age_text(birth, today) if birth else "出生日期未知"
-        lines.append(f"- {name}：{gender}，{child.birthDate} 出生，{age}")
+        lines.append(f"- {name}：{gender}，{child.birthDate} 出生，现在 {age}")
 
         if record is None:
             lines.append("  最近记录：暂无")
@@ -126,6 +130,7 @@ def format_child_context(
     if len(children) > 1:
         lines.append("提示：用户有多个宝宝，问题没有指明是谁时先问清楚，不要混用数据。")
 
+    lines.append(_AGE_NOTE)
     lines.append(_NOTES)
     return "\n".join(lines)
 

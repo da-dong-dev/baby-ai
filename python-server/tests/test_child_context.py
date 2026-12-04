@@ -49,6 +49,7 @@ def test_single_child_without_record():
     assert "男" in text
     assert "5 个月 3 天" in text
     assert "最近记录：暂无" in text
+    assert "不要再反问宝宝多大" in text
 
 
 def test_single_child_with_record():
