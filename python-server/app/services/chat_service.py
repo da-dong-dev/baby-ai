@@ -48,6 +48,7 @@ from app.core.config import (
     CITATION_ENFORCEMENT_ENABLED,
 )
 from app.services import growth_store
+from app.services.child_context import build_child_context
 from app.services.mcp_planner.tool_gate import should_plan_tools
 from app.services.mcp_planner.tool_planner import plan_tools
 from app.services.mcp_planner.tool_executor import execute_tool
@@ -108,6 +109,7 @@ def _build_messages(
     histroy: Optional[list],
     intent_result: IntentResult,
     profile_text: str = "",  # 跨会话用户画像，注入 System Prompt
+    child_context: str = "", # 宝宝档案 + 最近成长记录（用户录入的事实）
     summary: str = "",       # 更早对话的事实摘要（超预算时生成）
     tool_context: str = "",  # MCP 工具结果（gate/planner/executor 之后）
     require_citations: bool = False,
@@ -118,6 +120,8 @@ def _build_messages(
     parts = [intent_result.prompt]
     if profile_text:
         parts.append(profile_text)
+    if child_context:
+        parts.append(child_context)
     if summary:
         parts.append(f"【对话摘要（更早的内容）】\n{summary}")
     if tool_context:
@@ -339,6 +343,12 @@ def get_rag_context(
     )
     checkpoint("工具调用")
 
+    # 宝宝档案：用户明确录入的事实（档案 + 最近一条记录）。没有档案时为空串，
+    # 读取失败也降级为空串，不影响回答。开关见 CHILD_CONTEXT_ENABLED。
+    with trace_span("child:context") as stage:
+        child_context = build_child_context(user_id)
+        stage.update(chars=len(child_context), has_context=bool(child_context))
+
     # 缓存 key：改写后的 query 规范化（改写已把代词还原成完整问法）
     cache_key = _cache_key(message)
     # 答案缓存只在无历史时启用 —— 多轮追问「那怎么办」答案依赖上下文，不能缓存
@@ -348,7 +358,10 @@ def get_rag_context(
     #     再带上附件问同一句话         → 命中那条缓存，返回一个没看过文件的答案
     # 而且它连"降级"都不算 —— 用户完全看不出自己的文件被忽略了。
     # 上面几行的检索缓存已经按同样的理由做了 `if not file_id`，这里补齐。
-    can_cache_answer = not history and not file_id
+    #
+    # 有宝宝档案时同样不能缓存：cache_key 只有查询文本，不含用户身份/宝宝数据。
+    # 否则 Alice 的个性化回答会被 Bob 命中，既是隐私问题也是错误答案。
+    can_cache_answer = not history and not file_id and not child_context
 
     # 4. RAG 检索（后）— emergency 和 off_topic 都跳过
     #
@@ -480,6 +493,7 @@ def get_rag_context(
         context_docs,
         context_history,
         intent_result,
+        child_context=child_context,
         summary=summary,
         tool_context=tool_context,
         require_citations=citation_required,

@@ -183,6 +183,29 @@ def list_children(user_id: str) -> list[ChildSummary]:
         conn.close()
 
 
+def get_latest_record(user_id: str, child_id: str) -> Optional[GrowthRecord]:
+    """取某个宝宝最近一条成长记录；宝宝不属于当前用户时返回 None。
+
+    只取一条：主聊天注入不需要全部历史（token 成本会随记录数增长）。
+    `created_at` 作为同一天多条记录的次级排序，保证结果稳定。
+    """
+    conn = _connect()
+    try:
+        row = conn.execute(
+            """
+            SELECT r.* FROM records r
+            JOIN children c ON c.child_id = r.child_id
+            WHERE r.child_id = ? AND c.user_id = ?
+            ORDER BY r.date DESC, r.created_at DESC
+            LIMIT 1
+            """,
+            (child_id, user_id),
+        ).fetchone()
+        return _row_to_record(row) if row else None
+    finally:
+        conn.close()
+
+
 def get_child(user_id: str, child_id: str) -> Optional[Child]:
     """按 ID 取单个宝宝（含全部记录），仅限当前用户所有"""
     conn = _connect()

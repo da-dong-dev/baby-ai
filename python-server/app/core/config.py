@@ -92,6 +92,17 @@ CITATION_ENFORCEMENT_ENABLED = os.getenv("CITATION_ENFORCEMENT_ENABLED", "true")
 EVIDENCE_GATE_MODEL = os.getenv("EVIDENCE_GATE_MODEL", "deepseek-chat")
 EVIDENCE_GATE_TIMEOUT = float(os.getenv("EVIDENCE_GATE_TIMEOUT", "3"))
 
+# ---------- 宝宝档案注入主聊天（B2） ----------
+# 默认开启：按 user_id 注入用户录入的宝宝档案 + 最近一条成长记录。
+# 没有档案的用户完全不受影响；回退时设 false。
+CHILD_CONTEXT_ENABLED = os.getenv("CHILD_CONTEXT_ENABLED", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+# 一次最多注入几个宝宝；超出只列前 N 个（按最近记录日期排序）
+CHILD_CONTEXT_MAX_CHILDREN = int(os.getenv("CHILD_CONTEXT_MAX_CHILDREN", "3"))
+
 # ---------- MCP 主聊天工具（模型自主选择） ----------
 # 默认关闭：开启后 gate 命中的问题会多一次 tool_planner LLM 调用。
 MCP_TOOL_PLANNER_ENABLED = os.getenv("MCP_TOOL_PLANNER_ENABLED", "false").strip().lower() in (

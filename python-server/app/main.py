@@ -263,6 +263,8 @@ def meta():
         CITATION_ENFORCEMENT_ENABLED,
         EVIDENCE_GATE_MODEL,
         EVIDENCE_GATE_TIMEOUT,
+        CHILD_CONTEXT_ENABLED,
+        CHILD_CONTEXT_MAX_CHILDREN,
     )
 
     try:
@@ -288,6 +290,9 @@ def meta():
         "citation_enforcement_enabled": CITATION_ENFORCEMENT_ENABLED,
         "evidence_gate_model": EVIDENCE_GATE_MODEL,
         "evidence_gate_timeout": EVIDENCE_GATE_TIMEOUT,
+        # B2：快照要能证明「这轮有没有注入宝宝档案」
+        "child_context_enabled": CHILD_CONTEXT_ENABLED,
+        "child_context_max_children": CHILD_CONTEXT_MAX_CHILDREN,
         "collections": collections,
         "collections_error": collections_error,
     }

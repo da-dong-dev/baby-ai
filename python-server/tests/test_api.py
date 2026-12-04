@@ -101,3 +101,10 @@ def test_meta_exposes_citation_state():
     assert "citation_enforcement_enabled" in data
     assert "evidence_gate_model" in data
     assert "evidence_gate_timeout" in data
+
+
+def test_meta_exposes_child_context_state():
+    """B2：快照要能证明这轮有没有注入宝宝档案。"""
+    data = client.get("/api/meta").json()
+    assert "child_context_enabled" in data
+    assert "child_context_max_children" in data

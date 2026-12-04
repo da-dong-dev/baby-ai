@@ -615,3 +615,21 @@ def test_readding_file_meta_failure_does_not_break_chat(monkeypatch):
     # 不抛异常即通过；门控拿到 None，退回原行为
     chat_service.get_rag_context("宝宝发烧", "sess-dberr", [], "alice", "x")
     assert seen["file_context"] is None
+
+
+def test_child_context_injected_and_answer_cache_disabled(monkeypatch):
+    """有宝宝档案时：进 System Prompt，且答案缓存必须关闭（避免跨用户复用）。"""
+    from app.services import chat_service
+
+    _stub_rag(monkeypatch, [])
+    monkeypatch.setattr(
+        chat_service, "build_child_context",
+        lambda user_id: "【宝宝档案】小元宝：5 个月 3 天",
+    )
+
+    messages, _, _, can_cache, _, _ = chat_service.get_rag_context(
+        "宝宝最近不爱吃奶", "sess-child-ctx", [], "alice"
+    )
+
+    assert "【宝宝档案】小元宝" in messages[0].content
+    assert can_cache is False
