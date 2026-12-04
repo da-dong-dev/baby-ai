@@ -111,3 +111,10 @@
 1. 重生成后仍无引用：**拒答替换**（`ungrounded=true`）；
 2. 流式只改 prompt、不做后置检查；
 3. 阈值沿用 `RAG_MIN_TOP_SCORE=0.1`。
+
+## Task 7：前端可交互引用（2026-12-04）
+
+- [x] `client/src/utils/remarkCitations.ts`：文本节点里的 `[n]` → `#ref-n`，跳过代码块；
+- [x] `MessageBubble` 引用胶囊 + Popover（标题 / 摘要 / 查看全部来源）；
+- [x] 消息下方提示「[1] 是来源编号」；
+- [x] `npm run build` 通过（前端无单测）。

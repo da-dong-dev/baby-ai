@@ -11,12 +11,15 @@
  * @module components/chat/MessageBubble
  */
 
-import { useMemo, memo } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { useMemo, memo, type ReactNode } from 'react';
+import { Popover } from 'antd';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { Message } from '../../types/chat';
+import type { Message, Reference } from '../../types/chat';
+import { remarkCitations } from '../../utils/remarkCitations';
 import { MessageAvatar } from './MessageAvatar';
 import { TypingIndicator } from './TypingIndicator';
+import { toPlainPreview } from './ReferenceCard';
 import styles from './MessageBubble.module.less';
 
 /** 消息气泡组件的 props 定义 */
@@ -33,6 +36,37 @@ interface MessageBubbleProps {
   isReferencesTarget?: boolean;
   /** 点击「引用 N 条」时调用，把右侧面板切到这一轮。 */
   onShowReferences?: (messageId: string) => void;
+}
+
+/**
+ * 引用编号的悬停/点击弹层。
+ *
+ * 只显示标题 + 截断后的正文，避免把 700px 宽的抽屉撑开；
+ * 想看完整内容走「查看全部来源」，把右侧面板切到这一轮。
+ */
+function CitationPreview({
+  reference,
+  index,
+  onShowAll,
+}: {
+  reference: Reference;
+  index: number;
+  onShowAll?: () => void;
+}) {
+  return (
+    <div className={styles.citationPopover}>
+      <div className={styles.citationPopoverHead}>
+        <span className={styles.citationBadge}>{index}</span>
+        <strong className={styles.citationTitle}>{reference.title}</strong>
+      </div>
+      <p className={styles.citationSnippet}>{toPlainPreview(reference.snippet)}</p>
+      {onShowAll && (
+        <button type="button" className={styles.citationMore} onClick={onShowAll}>
+          查看全部来源 →
+        </button>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -68,6 +102,46 @@ export const MessageBubble = memo(function MessageBubble({
       minute: '2-digit',
     });
   }, [message.timestamp]);
+
+  /**
+   * 自定义 Markdown 渲染：把 `[1]` 变成可点的引用胶囊。
+   *
+   * 依赖 `message.references` —— 编号和右侧面板的顺序一致（都是 1-based），
+   * 点开弹层直接显示对应的标题和摘要，解决「这个 [1] 是什么」的疑问。
+   */
+  const markdownComponents = useMemo<Components>(() => ({
+    a({ href, children }: { href?: string; children?: ReactNode }) {
+      const match = href?.match(/^#ref-(\d+)$/);
+      if (!match) return <a href={href}>{children}</a>;
+
+      const index = Number(match[1]);
+      const reference = message.references?.[index - 1];
+      if (!reference) return <span>{children}</span>;
+
+      return (
+        <Popover
+          trigger={['hover', 'click']}
+          placement="top"
+          content={
+            <CitationPreview
+              reference={reference}
+              index={index}
+              onShowAll={onShowReferences ? () => onShowReferences(message.id) : undefined}
+            />
+          }
+        >
+          <button
+            type="button"
+            className={styles.citation}
+            onClick={() => onShowReferences?.(message.id)}
+            aria-label={`查看引用 ${index}：${reference.title}`}
+          >
+            {children}
+          </button>
+        </Popover>
+      );
+    },
+  }), [message.id, message.references, onShowReferences]);
 
   return (
     // messageRow：基础行容器；messageRowUser：用户消息时水平翻转（头像在右）
@@ -115,7 +189,12 @@ export const MessageBubble = memo(function MessageBubble({
             <>
               {/* 流式结束后：完整 Markdown 渲染（GFM） */}
               <div className={`markdown-content ${styles.markdownBody}`}>
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+                <ReactMarkdown
+                  remarkPlugins={[remarkGfm, remarkCitations]}
+                  components={markdownComponents}
+                >
+                  {message.content}
+                </ReactMarkdown>
               </div>
               {/* 答到一半被中断：必须显式标出来。育儿/医疗建议被截断后，
                   看上去和一条完整结论没有区别，容易误导。 */}
@@ -166,6 +245,11 @@ export const MessageBubble = memo(function MessageBubble({
                 >
                   📚 引用 {message.references!.length} 条
                 </button>
+              )}
+              {(message.references?.length ?? 0) > 0 && (
+                <span className={styles.referenceHint}>
+                  回答里的 [1] 是来源编号，点一下看原文
+                </span>
               )}
 
               {/* 朗读/停止：同一个按钮做开关。正在读的这条显示「停止」，

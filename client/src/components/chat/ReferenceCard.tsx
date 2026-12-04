@@ -31,7 +31,7 @@ import styles from './ReferenceCard.module.less';
  * 两行预览里会露出一堆星号和井号，比不显示还乱。展开态走真正的 Markdown 渲染，
  * 不需要这个函数。
  */
-function toPlainPreview(markdown: string): string {
+export function toPlainPreview(markdown: string): string {
   return markdown
     .replace(/^[-*_]{3,}\s*$/gm, '')   // 分割线：不处理会在预览里露出一串 "---"
     .replace(/\*\*(.+?)\*\*/g, '$1')   // 加粗

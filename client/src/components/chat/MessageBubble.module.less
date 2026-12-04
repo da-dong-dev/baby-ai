@@ -249,6 +249,92 @@
   font-weight: 600;
 }
 
+// 回答正文里的 [1] —— 做成可点击的引用胶囊，告诉用户"这是来源编号"。
+// 不用 <a>：弹层里的「查看全部来源」才是跳转动作，编号本身只负责展开说明。
+.citation {
+  display: inline;
+  margin: 0 0.08em;
+  padding: 0.05em 0.3em;
+  font-family: inherit;
+  font-size: 0.78em;
+  font-weight: 600;
+  line-height: 1;
+  color: @primary-700;
+  background: @primary-50;
+  border: 1px solid @primary-200;
+  border-radius: 0.35em;
+  cursor: pointer;
+  vertical-align: 0.3em;
+  transition: background-color 150ms, border-color 150ms;
+
+  &:hover {
+    background: @primary-100;
+    border-color: @primary-300;
+  }
+}
+
+// 引用编号的悬停/点击弹层
+.citationPopover {
+  max-width: 320px;
+}
+
+.citationPopoverHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
+}
+
+.citationBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1rem;
+  height: 1.1rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #fff;
+  background: @primary-500;
+  border-radius: @radius-full;
+}
+
+.citationTitle {
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: @gray-800;
+}
+
+.citationSnippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0 0 0.4rem;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: @gray-600;
+}
+
+.citationMore {
+  padding: 0;
+  font-size: 0.78rem;
+  color: @primary-600;
+  background: none;
+  border: none;
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
+// 「回答里的 [1] 是来源编号」—— 只在有引用时出现，解释一次即可
+.referenceHint {
+  font-size: 0.72rem;
+  color: @gray-400;
+}
+
 // ---------------------------------------------------------------------------
 // Read-aloud button
 // ---------------------------------------------------------------------------
