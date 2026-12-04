@@ -76,21 +76,23 @@
 
 ## Task 4：流式（v1 只改 prompt）
 
-- [ ] `get_rag_context` 对强证据传 `require_citations=True`；
-- [ ] 流式不做后置重生成/拒答；
-- [ ] trace `citation:check skipped:stream`（可选）。
+- [x] `get_rag_context` 对强证据传 `require_citations=True`；
+- [x] 流式不做后置重生成/拒答；
+- [ ] trace `citation:check skipped:stream`（可选，未做）。
 
-## Task 5：v3 A/B
+## Task 5：v3 A/B（2026-12-04 完成，通过）
 
-- [ ] 基线：当前 main（citation 关闭），跑 v3；
-- [ ] 对照：citation 开启，跑 v3；
-- [ ] 对比 faithfulness / correctness / 无引用率 / P50；
-- [ ] 达标 → 保留；不达标 → 回退为“保留回答 + 标记”或关闭。
+- [x] 基线：`CITATION_ENFORCEMENT_ENABLED=false`，run 33 / 35；
+- [x] 对照：`CITATION_ENFORCEMENT_ENABLED=true`，run 34 / 36；
+- [x] 对比两轮均值：correctness 0.9900 → 0.9825（−0.0075，门槛 −0.01）；
+      faithfulness 0.2650 → 0.4067（+0.1417）；P50 29.4s → 30.5s（+1.1s）；
+- [x] 达标 → 保留并默认开启；详见 spec §10。
 
 ## Task 6：文档
 
-- [ ] README 功能说明（引用强制，默认开/关待定）；
-- [x] 开关 `CITATION_ENFORCEMENT_ENABLED` 默认 false；A/B 时评测实例设为 true。
+- [x] README 功能说明（引用强制，默认开启，附 A/B 结果）；
+- [x] `.env.example` 与 config 默认值改为 true；
+- [x] spec §10 记录两轮 A/B 结果、逐题归因与已知边界。
 
 ## 工期
 
@@ -104,8 +106,8 @@
 | 6 文档 | 0.1 天 |
 | **合计** | **约 1.5 天** |
 
-## 待确认
+## 已确认
 
-1. 重生成后仍无引用：拒答替换还是保留 + 标记？
-2. 流式只改 prompt 可以吗？
-3. 阈值沿用 0.1？
+1. 重生成后仍无引用：**拒答替换**（`ungrounded=true`）；
+2. 流式只改 prompt、不做后置检查；
+3. 阈值沿用 `RAG_MIN_TOP_SCORE=0.1`。
