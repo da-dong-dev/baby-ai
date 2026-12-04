@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { Message } from '../../types/chat';
 import { MessageBubble } from './MessageBubble';
 import { EmptyState } from './EmptyState';
@@ -57,6 +58,26 @@ export function MessageList({
   // Auto-scroll behaviour: the hook re-scrolls whenever `messages` changes.
   const { containerRef, showScrollButton, scrollToBottom, handleScroll } =
     useScrollToBottom([messages]);
+
+  /**
+   * 发送消息时强制回到底部。
+   *
+   * `useScrollToBottom` 的默认策略是「用户滚上去看历史时不要打断」，
+   * 但这条策略不适用于**自己刚发出的消息**：新消息和正在生成的回答都在
+   * 视口下方，如果还停在旧历史里，用户会以为消息没发出去。
+   *
+   * 只认最后一条是不是 user：助手消息流式追加时不强制，避免把正在翻
+   * 历史引用的用户拽走。
+   */
+  const lastMessage = messages[messages.length - 1];
+  const prevLastIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!lastMessage || lastMessage.id === prevLastIdRef.current) return;
+    prevLastIdRef.current = lastMessage.id;
+    if (lastMessage.role === 'user') {
+      scrollToBottom(false);
+    }
+  }, [lastMessage, scrollToBottom]);
 
   // No messages yet — render the empty-state view with prompt suggestions.
   if (messages.length === 0) {

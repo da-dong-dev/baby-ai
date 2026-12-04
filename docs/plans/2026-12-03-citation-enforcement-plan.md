@@ -117,4 +117,5 @@
 - [x] `client/src/utils/remarkCitations.ts`：文本节点里的 `[n]` → `#ref-n`，跳过代码块；
 - [x] `MessageBubble` 引用胶囊 + Popover（标题 / 摘要 / 查看全部来源）；
 - [x] 消息下方提示「[1] 是来源编号」；
+- [x] 「引用 N 条」支持再点取消，面板回到最新一轮；
 - [x] `npm run build` 通过（前端无单测）。

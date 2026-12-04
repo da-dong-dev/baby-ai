@@ -15,11 +15,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Message } from '../types/chat';
 
 export interface ReferenceSelection {
-  /** 当前选中的助手消息 id。 */
+  /**
+   * 用户**显式选中**的助手消息 id；null 表示「自动跟随最新一轮」。
+   *
+   * 它只负责高亮消息上的「引用 N 条」入口，不决定面板内容 ——
+   * 面板内容看 `selectedMessage`（显式选中，否则最新一轮）。
+   */
   selectedId: string | null;
-  /** 当前选中的助手消息；对话被清空后为 null。 */
+  /** 面板当前展示的助手消息；对话被清空后为 null。 */
   selectedMessage: Message | null;
-  /** 把面板切到指定消息（消息上的「引用 N 条」调用）。 */
+  /**
+   * 把面板切到指定消息（消息上的「引用 N 条」调用）。
+   * 对同一条消息再点一次 = 取消选中，回到自动跟随最新一轮。
+   */
   select: (messageId: string) => void;
 }
 
@@ -41,16 +49,27 @@ export function useReferenceSelection(messages: Message[]): ReferenceSelection {
   useEffect(() => {
     if (lastAssistantId && lastAssistantId !== prevLastAssistantIdRef.current) {
       prevLastAssistantIdRef.current = lastAssistantId;
-      setSelectedId(lastAssistantId);
+      // 回到「自动跟随」，而不是把最新一轮记成显式选中：
+      // 否则最新那条的胶囊会一直高亮，再点一次也取消不掉。
+      setSelectedId(null);
+    }
+    if (!lastAssistantId) {
+      setSelectedId(null);
     }
   }, [lastAssistantId]);
 
+  // 没有显式选中时，面板自动展示最新一轮。
+  const displayedId = selectedId ?? lastAssistantId;
   const selectedMessage = useMemo(
-    () => messages.find((m) => m.role === 'assistant' && m.id === selectedId) ?? null,
-    [messages, selectedId],
+    () => messages.find((m) => m.role === 'assistant' && m.id === displayedId) ?? null,
+    [messages, displayedId],
   );
 
-  const select = useCallback((messageId: string) => setSelectedId(messageId), []);
+  // 再点同一条 = 取消选中，回到 auto（最新一轮）。
+  const select = useCallback(
+    (messageId: string) => setSelectedId((current) => (current === messageId ? null : messageId)),
+    [],
+  );
 
   return { selectedId, selectedMessage, select };
 }
