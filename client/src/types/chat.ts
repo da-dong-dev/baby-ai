@@ -50,6 +50,12 @@ export interface Message {
   correction?: Correction;
 
   /**
+   * 流式过程中后端发来的阶段提示，例如「正在查询天气…」。
+   * 只在还没有正文时展示，用来解释「思考中」到底在等什么。
+   */
+  status?: string;
+
+  /**
    * Whether the assistant response is still being streamed from the server.
    * The UI uses this flag to show a blinking cursor / skeleton while `true`.
    */

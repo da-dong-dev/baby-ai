@@ -133,7 +133,13 @@ gate 命中后，**选哪个工具、传什么参数仍由模型决定**；模�
 ### 流式 `/api/chat/stream`
 
 1. gate + planner + executor 在**开始流式生成之前**完成（跑在线程池）；
-2. 然后照常逐 token 输出。
+2. 工具阶段通过 `event: status` 推送 `{"stage": "..."}`：
+   - `正在判断是否需要查询数据…`（进入 planner 前）；
+   - `正在查询天气…` / `正在读取宝宝成长记录…`（执行工具前）；
+3. 然后照常逐 token 输出。
+
+实现：线程池里的 `on_status` 回调 → `asyncio.Queue` → SSE；前端
+`TypingIndicator` 用它替换默认的「思考中」，正文开始输出后自动隐藏。
 
 代价：工具类问题的首 token 延迟增加约 1–3s（planner 调用）；
 非工具问题 gate 不命中，行为与现在完全一致。

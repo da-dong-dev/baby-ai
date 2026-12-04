@@ -151,13 +151,25 @@ def _build_messages(
     return messages
 
 
+TOOL_STATUS_TEXT = {
+    "get_weather": "正在查询天气…",
+    "get_growth_snapshot": "正在读取宝宝成长记录…",
+}
+
+
 def _prepare_tool_context(
     user_id: str,
     question: str,
     history: list,
     intent: str,
+    on_status: Optional[Callable[[str], None]] = None,
 ) -> str:
-    """gate → planner → executor；任何一步失败都返回空串（不阻断回答）。"""
+    """gate → planner → executor；任何一步失败都返回空串（不阻断回答）。
+
+    `on_status` 是流式路径的进度回调（见 `execute_rag_stream`）。工具决策和执行
+    都不产出 token，用户只能看到“思考中”；把「正在查询天气」这类阶段发出去，
+    至少能解释这几秒在等什么。非流式路径不传，保持原行为。
+    """
     if not MCP_TOOL_PLANNER_ENABLED:
         return ""
 
@@ -172,11 +184,18 @@ def _prepare_tool_context(
         if not run:
             return ""
 
+    # planner 本身也是一次 LLM 调用（超时 8s），先告诉用户在做什么
+    if on_status:
+        on_status("正在判断是否需要查询数据…")
+
     with trace_span("tool:plan") as stage:
         plan = plan_tools(question, history)
         stage["tool"] = plan.name if plan else None
     if plan is None:
         return ""
+
+    if on_status:
+        on_status(TOOL_STATUS_TEXT.get(plan.name, "正在调用工具…"))
 
     with trace_span(f"tool:mcp:{plan.name}") as stage:
         result = execute_tool(plan, user_id=user_id)
@@ -243,6 +262,7 @@ def get_rag_context(
     user_id: str,
     file_id: Optional[str] = None,
     should_abort: Optional[Callable[[], bool]] = None,
+    on_status: Optional[Callable[[str], None]] = None,
 ) -> tuple[list[ChatMessage], list[Reference], str, bool]:
     """
     检索 + 构建 Prompt。
@@ -315,7 +335,7 @@ def get_rag_context(
 
     # 工具是增强项：命中才调，失败/超时都不阻断回答
     tool_context = _prepare_tool_context(
-        user_id, message, history, intent_result.intent
+        user_id, message, history, intent_result.intent, on_status=on_status
     )
     checkpoint("工具调用")
 
@@ -733,8 +753,20 @@ async def execute_rag_stream(
         # 精排兜底各自还会同步调一次 LLM。**必须丢线程池**——直接在事件循环上跑
         # 会把它按住整整数十秒（实测：期间 /api/health 从 1.3ms 变成 38.2 秒，
         # 前端随后发起的提问全部排队干等）。
-        try:
-            messages, references, _cache_key, _can_cache_answer, intent, _citation_required = await run_in_threadpool(
+        # 检索跑在线程池里，但工具决策/执行时要先给前端发进度事件。
+        # 线程池函数不能直接 yield，于是用线程安全的队列把状态转回事件循环。
+        loop = asyncio.get_running_loop()
+        status_queue: asyncio.Queue[str] = asyncio.Queue()
+
+        def emit_status(stage: str) -> None:
+            try:
+                loop.call_soon_threadsafe(status_queue.put_nowait, stage)
+            except RuntimeError:
+                # 事件循环已经关闭（客户端提前断开），丢弃这条状态即可
+                pass
+
+        retrieval_task = asyncio.create_task(
+            run_in_threadpool(
                 get_rag_context,
                 user_message,
                 session_id,
@@ -742,11 +774,47 @@ async def execute_rag_stream(
                 user_id,
                 file_id,
                 abort.is_set,
+                emit_status,
             )
+        )
+
+        try:
+            # 同时等「检索完成」和「有新状态」：状态到了就先发 SSE，
+            # 检索完成后再取结果。这样工具阶段不会一直只显示“思考中”。
+            while True:
+                waiter = asyncio.create_task(status_queue.get())
+                done, _ = await asyncio.wait(
+                    {retrieval_task, waiter}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if waiter in done:
+                    stage = waiter.result()
+                    yield (
+                        "event: status\ndata: "
+                        + json.dumps({"stage": stage}, ensure_ascii=False)
+                        + "\n\n"
+                    )
+                else:
+                    waiter.cancel()
+                if retrieval_task in done:
+                    break
+
+            # 检索结束时队列里可能还剩最后一条状态（比如工具执行完），补发掉
+            while not status_queue.empty():
+                stage = status_queue.get_nowait()
+                yield (
+                    "event: status\ndata: "
+                    + json.dumps({"stage": stage}, ensure_ascii=False)
+                    + "\n\n"
+                )
+
+            messages, references, _cache_key, _can_cache_answer, intent, _citation_required = retrieval_task.result()
         except RetrievalAborted:
             # 用户已经点了「停止生成」，再花钱调 LLM 没有意义
             logger.info("[流式] 检索阶段客户端断开，本次不生成回答")
             return
+        finally:
+            if not retrieval_task.done():
+                retrieval_task.cancel()
 
         refs_json = json.dumps(
             [r.model_dump() for r in references],

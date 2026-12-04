@@ -18,7 +18,7 @@ import styles from './TypingIndicator.module.less';
  *
  * @returns A JSX fragment representing the typing indicator row.
  */
-export function TypingIndicator() {
+export function TypingIndicator({ text }: { text?: string }) {
   return (
     <div className={`${styles.wrapper} animate-fade-in`}>
       {/* Mascot avatar: a simple bear face built from SVG primitives */}
@@ -37,7 +37,7 @@ export function TypingIndicator() {
 
       {/* Animated "thinking" bubble with three bouncing dots */}
       <div className={styles.bubble}>
-        <span className={styles.thinkingText}>思考中</span>
+        <span className={styles.thinkingText}>{text || '思考中'}</span>
         {/*
          * Each dot gets the same CSS animation class but a staggered animationDelay
          * (0s, 0.16s, 0.32s) so they bounce in sequence — creating a wave effect.

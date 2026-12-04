@@ -229,3 +229,26 @@ def test_mcp_fc_schema_hides_user_id():
 
     assert "user_id" not in schema["properties"]
     assert schema["required"] == []
+
+
+def test_prepare_tool_context_reports_status(monkeypatch):
+    """工具阶段要发进度：先告诉用户在判断，再告诉具体查什么。"""
+    from app.services import chat_service
+
+    statuses: list[str] = []
+    monkeypatch.setattr(chat_service, "MCP_TOOL_PLANNER_ENABLED", True)
+    monkeypatch.setattr(chat_service.growth_store, "list_children", lambda u: [object()])
+    monkeypatch.setattr(
+        chat_service, "plan_tools",
+        lambda q, h: ToolPlan(name="get_weather", args={"city": "北京"}),
+    )
+    monkeypatch.setattr(
+        chat_service, "execute_tool",
+        lambda plan, user_id: tool_executor.ToolExecution(ok=True, text="晴，25℃"),
+    )
+
+    chat_service._prepare_tool_context(
+        "u1", "北京天气怎么样，宝宝能出门吗", [], "general", on_status=statuses.append
+    )
+
+    assert statuses == ["正在判断是否需要查询数据…", "正在查询天气…"]

@@ -334,6 +334,17 @@ export function useChat() {
             );
           },
 
+          // --- Backend stage status ---
+          // 工具决策/执行不产 token，后端用 status 事件说明当前在做什么。
+          // 收到后只更新占位消息的 status，正文开始输出后就不再展示。
+          onStatus: (stage: string) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === aiMessageId ? { ...m, status: stage } : m,
+              ),
+            );
+          },
+
           // --- Answer verifier correction ---
           // 审查 Agent 在生成结束后追加：原回答已经发出去，不能撤回，
           // 只能作为「补充说明 / 安全提示」单独展示。

@@ -205,6 +205,33 @@ def test_stream_appends_correction_before_done(monkeypatch, refs):
     assert "遵医嘱" in saved["content"]
 
 
+def test_stream_emits_tool_status(monkeypatch, refs):
+    """检索线程发出的 status 要在 references 之前作为 SSE 事件送出去。"""
+    _stub_stream(monkeypatch, refs)
+    monkeypatch.setattr(chat_service, "VERIFIER_ENABLED", False)
+
+    def fake_context(*args):
+        # execute_rag_stream 的第 7 个位置参数是 emit_status
+        args[6]("正在查询天气…")
+        return (
+            [ChatMessage(role="user", content="问题")],
+            refs,
+            "key",
+            False,
+            "illness",
+            False,
+        )
+
+    monkeypatch.setattr(chat_service, "get_rag_context", fake_context)
+
+    events = _collect(chat_service.execute_rag_stream("问题", "s1", [], _FakeRequest(), "u1"))
+
+    assert _event_names(events)[0] == "status"
+    payload = json.loads(events[0].split("data: ", 1)[1])
+    assert payload["stage"] == "正在查询天气…"
+    assert "references" in _event_names(events)
+
+
 def test_stream_refusal_correction(monkeypatch, refs):
     _stub_stream(monkeypatch, refs)
     monkeypatch.setattr(

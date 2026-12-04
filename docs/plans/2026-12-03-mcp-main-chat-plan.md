@@ -191,6 +191,14 @@ def execute_tool(plan: ToolPlan, *, user_id: str) -> ToolResult
 - 普通问题回归；
 - trace span 断言。
 
+**流式进度（2026-12-04 补）**
+
+- [x] `_prepare_tool_context` 接收 `on_status`，执行前发「正在查询天气…」等；
+- [x] `execute_rag_stream` 用 `asyncio.Queue` 把线程池状态转成 `event: status`；
+- [x] 前端 `onStatus` 写入 `message.status`，`TypingIndicator` 显示阶段文案；
+- [x] 空回答阶段只渲染一个 `TypingIndicator`，去掉重复头像和空气泡；
+- [x] 测试：status 事件先于 references 到达；工具文案映射。
+
 ---
 
 ## Task 7：端到端与回归

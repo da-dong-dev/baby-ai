@@ -143,6 +143,12 @@ export const MessageBubble = memo(function MessageBubble({
     },
   }), [message.id, message.references, onShowReferences]);
 
+  // 还没有正文时不要先渲染一个空气泡 + 第二个头像：
+  // 直接只显示 TypingIndicator（它自带头像和气泡），工具阶段的状态文案也在这里。
+  if (isStreaming && !message.content) {
+    return <TypingIndicator text={message.status} />;
+  }
+
   return (
     // messageRow：基础行容器；messageRowUser：用户消息时水平翻转（头像在右）
     // animate-slide-up：全局入场动画类名
@@ -268,8 +274,6 @@ export const MessageBubble = memo(function MessageBubble({
           )
         )}
 
-        {/* 流式生成指示器：流式进行中但尚无内容时展示"正在输入…"动画 */}
-        {isStreaming && !message.content && <TypingIndicator />}
 
         {/* 消息时间戳 */}
         <span className={styles.timestamp}>
