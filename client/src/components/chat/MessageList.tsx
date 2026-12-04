@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { Message } from '../../types/chat';
 import { MessageBubble } from './MessageBubble';
 import { EmptyState } from './EmptyState';
@@ -66,18 +66,24 @@ export function MessageList({
    * 但这条策略不适用于**自己刚发出的消息**：新消息和正在生成的回答都在
    * 视口下方，如果还停在旧历史里，用户会以为消息没发出去。
    *
-   * 只认最后一条是不是 user：助手消息流式追加时不强制，避免把正在翻
-   * 历史引用的用户拽走。
+   * 注意不能看「最后一条消息」：发送时 `useChat` 会同步追加 user 消息和
+   * assistant 占位，React 把两次 setState 合并后，最后一条永远是 assistant。
+   * 所以这里跟踪**最后一条 user 消息的 id** —— 它只在真正发送时变化，
+   * 助手流式追加 token 不会触发，也就不会把正在翻历史的用户拽走。
    */
-  const lastMessage = messages[messages.length - 1];
-  const prevLastIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!lastMessage || lastMessage.id === prevLastIdRef.current) return;
-    prevLastIdRef.current = lastMessage.id;
-    if (lastMessage.role === 'user') {
-      scrollToBottom(false);
+  const lastUserId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === 'user') return messages[i].id;
     }
-  }, [lastMessage, scrollToBottom]);
+    return null;
+  }, [messages]);
+
+  const prevLastUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!lastUserId || lastUserId === prevLastUserIdRef.current) return;
+    prevLastUserIdRef.current = lastUserId;
+    scrollToBottom(false);
+  }, [lastUserId, scrollToBottom]);
 
   // No messages yet — render the empty-state view with prompt suggestions.
   if (messages.length === 0) {
