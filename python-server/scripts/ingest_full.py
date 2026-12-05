@@ -170,6 +170,7 @@ def main() -> None:
     failed_path = Path(args.failed)
     summary_path = Path(args.summary)
     if args.restart:
+        checkpoint.unlink(missing_ok=True)
         failed_path.unlink(missing_ok=True)
         summary_path.unlink(missing_ok=True)
     state = {"next_row": 0, "ingested": 0, "failed": 0} if args.restart else load_checkpoint(checkpoint)
