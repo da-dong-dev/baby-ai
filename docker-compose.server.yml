@@ -71,7 +71,8 @@ services:
         aliases:
           - baby-backend
     restart: unless-stopped
-    mem_limit: 1g
+    # B4 全量索引后 BM25 要加载 ~8 万条分词结果，1g 会 OOM；提到 2g
+    mem_limit: 2g
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:8010/api/health"]
       interval: 10s
@@ -94,7 +95,8 @@ services:
       - IS_PERSISTENT=TRUE
       - ANONYMIZED_TELEMETRY=FALSE
     restart: unless-stopped
-    mem_limit: 512m
+    # B4 全量索引：~8 万条 × 1024 维向量 + HNSW，512m 不够；提到 2g
+    mem_limit: 2g
     networks:
       - default
 
@@ -157,6 +159,8 @@ services:
     volumes:
       - ./python-server/scripts:/app/scripts
       - ./server/data:/app/server-data:ro
+      # B4：checkpoint / failed 记录要落到宿主机，容器 --rm 后还能续跑
+      - ./python-server/data:/app/data
     networks:
       - default
       - ai-net
@@ -164,7 +168,7 @@ services:
       chroma:
         condition: service_started
     mem_limit: 1g
-    command: ["python", "scripts/ingest_balanced.py", "--dry-run"]
+    command: ["python", "scripts/ingest_full.py", "--dry-run"]
 
 volumes:
   chroma_data:
