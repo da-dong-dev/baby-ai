@@ -27,6 +27,10 @@ class ChatResponse(BaseModel):
     # 前端/evalflow 可以不读；加这个字段是为了让调用方能区分「正常回答」
     # 和「安全兜底」，而不是只能靠匹配文案。
     ungrounded: bool = False
+    # 本轮实际执行的 MCP 工具（评测用）：[{"name": "get_weather", "code": "ok"}]
+    tool_calls: list[dict] = Field(default_factory=list)
+    # 本轮所有 LLM 调用的 token（评测用）；缓存命中时可能为 0
+    usage: dict | None = None
 
 
 class ChatOptions(BaseModel):

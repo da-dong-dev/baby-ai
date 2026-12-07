@@ -24,6 +24,7 @@ from app.api.play import router as play_router
 from app.api.sessions import router as sessions_router
 from app.api.traces import router as traces_router
 from app.core.cost_tracker import cost_tracker
+from app.core.trace_query import tool_calls_for
 from app.core.tracer import new_trace_id, trace_id_var
 from app.utils.logger import logger
 
@@ -341,11 +342,24 @@ async def upload_file(
 @app.post("/api/chat")
 @limiter.limit(CHAT_RATE_LIMIT)
 def chat(payload: ChatRequest, request: Request, user_id: str = Depends(get_current_user_id)) -> ChatResponse:
-    result = execute_rag_pipeline(payload.message, payload.session_id, payload.history, user_id, payload.file_id)
+    # 请求级用量：评测要的是「这一轮」的 token，不是全进程日账单。
+    cost_tracker.begin_request()
+    try:
+        result = execute_rag_pipeline(payload.message, payload.session_id, payload.history, user_id, payload.file_id)
+    finally:
+        usage = cost_tracker.end_request()
+    try:
+        tools = tool_calls_for(trace_id_var.get())
+    except Exception as e:
+        # trace 查询失败不能影响正常回答；评测侧最多拿不到工具字段
+        logger.warning("[trace] 读取工具调用失败: %s: %s", type(e).__name__, e)
+        tools = []
     return ChatResponse(
         answer=result["answer"],
         references=result["references"],
         ungrounded=result.get("ungrounded", False),
+        tool_calls=tools,
+        usage=usage,
     )
 
 

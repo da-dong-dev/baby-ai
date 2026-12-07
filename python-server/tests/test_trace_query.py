@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.core import tracer
-from app.core.trace_query import get_trace
+from app.core.trace_query import get_trace, tool_calls_for
 
 START = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc)
 
@@ -113,3 +113,17 @@ def test_other_trace_ids_are_isolated(db):
 
     assert [s["name"] for s in get_trace("t1")["spans"]] == ["intent:classify"]
     assert [s["name"] for s in get_trace("t2")["spans"]] == ["rerank:bge"]
+
+
+def test_tool_calls_only_actual_mcp_execution(db):
+    # 决策/计划不是调用；只有 tool:mcp:<name> 才算实际执行
+    _span(name="tool:gate", attrs={"run": True, "reason": "weather"})
+    _span(name="tool:plan", attrs={"tool": "get_weather"})
+    _span(name="tool:mcp:get_weather", attrs={"tool_ok": True, "code": "ok"})
+
+    assert tool_calls_for("t1") == [{"name": "get_weather", "code": "ok"}]
+
+
+def test_tool_calls_empty_without_execution(db):
+    _span(name="tool:gate", attrs={"run": False})
+    assert tool_calls_for("t1") == []
