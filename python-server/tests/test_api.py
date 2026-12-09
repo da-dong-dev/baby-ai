@@ -26,6 +26,27 @@ def test_chat_non_stream():
     assert len(data["answer"]) > 0
     assert "references" in data
 
+def test_chat_returns_per_request_usage_and_tools(monkeypatch):
+    """评测字段：usage 只算本轮，tool_calls 来自本轮 trace。"""
+    import app.main as main
+    from app.core.cost_tracker import cost_tracker
+
+    def fake_pipeline(*_args, **_kwargs):
+        cost_tracker.record(10, 2)
+        return {"answer": "ok", "references": [], "ungrounded": False}
+
+    monkeypatch.setattr(main, "execute_rag_pipeline", fake_pipeline)
+    monkeypatch.setattr(
+        main, "tool_calls_for", lambda _tid: [{"name": "get_weather", "code": "ok"}]
+    )
+
+    response = client.post("/api/chat", json={"message": "你好", "session_id": "usage-1"})
+    data = response.json()
+
+    assert data["usage"] == {"prompt_tokens": 10, "completion_tokens": 2}
+    assert data["tool_calls"] == [{"name": "get_weather", "code": "ok"}]
+
+
 def test_chat_empty_message():
     """测试空消息应返回 422"""
     response = client.post("/api/chat", json={

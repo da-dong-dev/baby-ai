@@ -1,6 +1,11 @@
+from contextvars import ContextVar
 from datetime import date
 
 from app.utils.logger import logger
+
+# 请求级用量收集器：评测接口要的是「这一轮烧了多少」，不是全进程日账单。
+# 用可变 dict 而不是每次 set 新值，子任务/线程拿到的是同一个引用。
+_usage_local: ContextVar[dict | None] = ContextVar("request_usage", default=None)
 
 
 class CostTracker:
@@ -29,11 +34,27 @@ class CostTracker:
             self.daily_completion_tokens = 0
 
     # ---- Token 记录 ----
+    def begin_request(self) -> dict:
+        """开始收集一次请求的用量；返回的 dict 由调用方在结束时取走。"""
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
+        _usage_local.set(usage)
+        return usage
+
+    def end_request(self) -> dict | None:
+        """结束请求级收集；没有开始过返回 None。"""
+        usage = _usage_local.get()
+        _usage_local.set(None)
+        return usage
+
     def record(self, prompt_tokens: int, completion_tokens: int):
-        """记录一次 LLM 调用的 Token 消耗"""
+        """记录一次 LLM 调用的 Token 消耗（同时累加日账单与当前请求）。"""
         self._reset_if_new_day()
         self.daily_prompt_tokens += prompt_tokens
         self.daily_completion_tokens += completion_tokens
+        usage = _usage_local.get()
+        if usage is not None:
+            usage["prompt_tokens"] += prompt_tokens
+            usage["completion_tokens"] += completion_tokens
         logger.info(
             "消耗用量 | prompt_tokens=%s, completion_tokens=%s",
             prompt_tokens,

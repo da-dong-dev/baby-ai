@@ -130,3 +130,25 @@ def get_trace(trace_id: str) -> Optional[dict[str, Any]]:
         "status": _status(spans, duration_ms),
         "spans": spans,
     }
+
+
+def tool_calls_for(trace_id: str) -> list[dict[str, Any]]:
+    """从一轮 trace 里提取实际执行的 MCP 工具（评测用）。
+
+    只认 `tool:mcp:<name>`：`tool:gate` 是决策、`tool:plan` 是计划，
+    都没有真正执行；把计划当调用会系统性高估工具使用。
+    """
+    trace = get_trace(trace_id)
+    if not trace:
+        return []
+    calls: list[dict[str, Any]] = []
+    for span in trace["spans"]:
+        name = span["name"]
+        if not name.startswith("tool:mcp:"):
+            continue
+        attrs = span["attrs"]
+        calls.append({
+            "name": name[len("tool:mcp:"):],
+            "code": attrs.get("code") or ("ok" if attrs.get("tool_ok") else "error"),
+        })
+    return calls
