@@ -98,6 +98,39 @@ _bm25_metadata = []
 # 症状:服务刚起、多个请求同时到达时,整批请求 500;单个请求或错开时序则正常。
 _bm25_lock = threading.Lock()
 
+# Chroma 的 HTTP client 一次 get 全量文档时，底层 SQLite 会触发
+# "too many SQL variables"（7.7 万条直接炸）。分页拉，500 条一页。
+BM25_PAGE_SIZE = 500
+
+
+def _collection_docs(coll) -> tuple[list[str], list[str], list[Optional[dict]]]:
+    """分页拉取一个 collection 的全部文档。"""
+    docs: list[str] = []
+    ids: list[str] = []
+    metadatas: list[Optional[dict]] = []
+    total = coll.count()
+    offset = 0
+
+    while offset < total:
+        page = coll.get(
+            include=["documents", "metadatas"],
+            limit=BM25_PAGE_SIZE,
+            offset=offset,
+        )
+        page_docs = page.get("documents") or []
+        page_ids = page.get("ids") or []
+        page_metadatas = page.get("metadatas") or []
+        if not page_ids:
+            break
+        docs.extend(page_docs)
+        ids.extend(page_ids)
+        metadatas.extend(
+            page_metadatas if page_metadatas else [None] * len(page_docs)
+        )
+        offset += len(page_ids)
+
+    return docs, ids, metadatas
+
 
 def _init_bm25():
     """从 ChromaDB 加载所有文档，初始化 BM25 模型（首次检索时懒加载）。
@@ -116,14 +149,10 @@ def _init_bm25():
 
         for coll_name in SEARCH_COLLECTIONS:
             coll = chroma_client.get_or_create_collection(name=coll_name.strip())
-            results = coll.get(include=["documents", "metadatas"])
-            docs = results.get("documents", [])
-            ids = results.get("ids", [])
-            metadatas = results.get("metadatas", [])
-
+            docs, ids, metadatas = _collection_docs(coll)
             _bm25_docs.extend(docs)
             _bm25_ids.extend(ids)
-            _bm25_metadata.extend(metadatas if metadatas else [None] * len(docs))
+            _bm25_metadata.extend(metadatas)
 
         if _bm25_docs:
             _bm25_corpus = []
