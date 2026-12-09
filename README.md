@@ -7,6 +7,8 @@
 > **评测闭环**：27 条盲测 correctness 0.975、库外题拒答 5/5，但 faithfulness 仅 0.16；
 > 定位到知识库覆盖缺口后两轮定向补库（2,100 → 3,004），同批回归 0.37；
 > 另建 25 条未补主题盲测：correctness 0.983、faithfulness 0.244，验证按主题补库不可泛化。
+> 全量索引 77,821 条后，同批 v3：context_recall 0.4 → 0.785、faithfulness 0.41 → 0.771、
+> hit@k 0.733 → 0.941，P50 30.0s → 29.6s。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js](https://img.shields.io/badge/node-%E2%89%A520-green.svg)](https://nodejs.org/)
